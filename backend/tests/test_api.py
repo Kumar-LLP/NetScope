@@ -953,4 +953,185 @@ async def test_database_persistence_error_propagation():
             assert res.status_code in (404, 500)
 
 
+@pytest.mark.asyncio
+async def test_database_backup_and_restore():
+    """Tests atomic database backup generation, backup listing, and validated restoration."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # 1. Trigger online backup
+        b_res = await ac.post("/api/database/backup")
+        assert b_res.status_code == 200
+        b_data = b_res.json()
+        assert b_data["status"] == "success"
+        assert b_data["filename"].startswith("netscope_backup_")
+        assert b_data["filename"].endswith(".db")
+        assert b_data["size_bytes"] > 0
+
+        # 2. List backups
+        l_res = await ac.get("/api/database/backups")
+        assert l_res.status_code == 200
+        l_data = l_res.json()
+        assert len(l_data) >= 1
+        assert any(item["filename"] == b_data["filename"] for item in l_data)
+
+        # 3. Path traversal attack rejection
+        pt_res = await ac.post("/api/database/restore", json={"filename": "../../../etc/passwd"})
+        assert pt_res.status_code == 422
+
+        # 4. Non-existent file rejection
+        nf_res = await ac.post("/api/database/restore", json={"filename": "non_existent_12345.db"})
+        assert nf_res.status_code == 404
+
+        # 5. Valid restore execution
+        r_res = await ac.post("/api/database/restore", json={"filename": b_data["filename"]})
+        assert r_res.status_code == 200
+        assert r_res.json()["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_traceroute_persistence_and_history():
+    """Tests that traceroute executions are persisted and queryable via history endpoint."""
+    from unittest.mock import patch
+    from app.schemas.network import TracerouteResponse, TracerouteHop
+
+    mock_resp = TracerouteResponse(
+        target="1.1.1.1",
+        total_hops=2,
+        hops=[
+            TracerouteHop(hop=1, ip="192.168.1.1", hostname="gateway.local", rtt_ms=1.5, timed_out=False),
+            TracerouteHop(hop=2, ip="1.1.1.1", hostname="one.one.one.one", rtt_ms=12.4, timed_out=False),
+        ],
+        status="completed"
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        with patch("app.api.endpoints.run_traceroute", return_value=mock_resp):
+            post_res = await ac.post("/api/diagnostics/traceroute", json={"target": "1.1.1.1", "max_hops": 10, "timeout_ms": 1000})
+            assert post_res.status_code == 200
+            assert post_res.json()["total_hops"] == 2
+
+        # Query history
+        hist_res = await ac.get("/api/diagnostics/traceroute/history?target=1.1.1.1")
+        assert hist_res.status_code == 200
+        hist_data = hist_res.json()
+        assert len(hist_data) >= 1
+        assert hist_data[0]["target"] == "1.1.1.1"
+        assert len(hist_data[0]["hops"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_history_endpoints():
+    """Tests ping and DNS diagnostic history retrieval endpoints."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # Run a fast ping to populate table
+        await ac.post("/api/diagnostics/ping", json={"target": "127.0.0.1", "count": 1, "timeout_ms": 200})
+
+        # Ping history
+        p_hist = await ac.get("/api/diagnostics/ping/history?target=127.0.0.1")
+        assert p_hist.status_code == 200
+        p_data = p_hist.json()
+        assert len(p_data) >= 1
+        assert p_data[0]["target"] == "127.0.0.1"
+
+        # DNS history
+        d_hist = await ac.get("/api/diagnostics/dns/history")
+        assert d_hist.status_code == 200
+        assert isinstance(d_hist.json(), list)
+
+
+@pytest.mark.asyncio
+async def test_dns_ptr_automatic_reverse_lookup():
+    """Tests that PTR queries for IP addresses resolve via reverse pointer syntax without schema errors."""
+    from unittest.mock import patch
+    from app.schemas.network import DNSResponse
+
+    mock_dns = DNSResponse(
+        domain="1.1.1.1",
+        record_type="PTR",
+        resolved_by="1.1.1.1",
+        query_time_ms=15.2,
+        records={"PTR": ["one.one.one.one."]},
+        status="success",
+        statuses_by_type={"PTR": "success"}
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        with patch("app.api.endpoints.run_dns_lookup", return_value=mock_dns):
+            res = await ac.post("/api/diagnostics/dns", json={"domain": "1.1.1.1", "record_type": "PTR"})
+            assert res.status_code == 200
+            data = res.json()
+            assert data["domain"] == "1.1.1.1"
+            assert data["records"]["PTR"] == ["one.one.one.one."]
+
+
+@pytest.mark.asyncio
+async def test_alert_notification_lifecycle_and_preferences():
+    """Tests alert notification preference storage, dispatch, listing, acknowledgement, and resolution."""
+    from app.alerts import alert_manager
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # 1. Update preferences
+        pref_payload = {
+            "webhook_url": "https://example.com/netscope-alerts",
+            "email_enabled": False,
+            "min_severity": "high"
+        }
+        p_res = await ac.post("/api/alerts/preferences", json=pref_payload)
+        assert p_res.status_code == 200
+        assert p_res.json()["webhook_url"] == "https://example.com/netscope-alerts"
+
+        # 2. Get preferences
+        g_pref = await ac.get("/api/alerts/preferences")
+        assert g_pref.status_code == 200
+        assert g_pref.json()["min_severity"] == "high"
+
+        # 3. Test alert notification trigger
+        t_res = await ac.post("/api/alerts/test")
+        assert t_res.status_code == 200
+        assert t_res.json()["status"] == "completed"
+
+        # 4. Dispatch a real alert directly into DB
+        async with TestSessionLocal() as session:
+            alert = await alert_manager.dispatch_alert(
+                title="Critical Gateway Divergence Detected",
+                message="Observed gateway MAC changed from baseline.",
+                severity="critical",
+                alert_type="security",
+                target="192.168.1.1",
+                source="security_auditor",
+                db=session
+            )
+            alert_id = alert.id
+
+        # 5. List alerts
+        l_res = await ac.get("/api/alerts?status=active")
+        assert l_res.status_code == 200
+        alerts = l_res.json()
+        assert any(a["id"] == alert_id for a in alerts)
+
+        # 6. Acknowledge alert
+        ack_res = await ac.post(f"/api/alerts/{alert_id}/acknowledge")
+        assert ack_res.status_code == 200
+        assert ack_res.json()["state"] == "acknowledged"
+
+        # 7. Resolve alert
+        res_res = await ac.post(f"/api/alerts/{alert_id}/resolve")
+        assert res_res.status_code == 200
+        assert res_res.json()["state"] == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_overview_jitter_and_outage_telemetry():
+    """Tests that network overview includes jitter, outage metrics, and peak bandwidth telemetry."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.get("/api/network/overview")
+        assert res.status_code == 200
+        data = res.json()
+        assert "jitter_ms" in data
+        assert "peak_download_kbps" in data
+        assert "peak_upload_kbps" in data
+        assert "total_outages" in data
+        assert "last_outage_seconds" in data
+
+
+
 

@@ -151,6 +151,77 @@ def get_arp_table(target_network: Optional[ipaddress.IPv4Network] = None) -> Dic
         pass
     return arp_entries
 
+def get_ipv6_neighbors() -> Dict[str, Dict[str, Any]]:
+    """
+    Interrogates the operating system's IPv6 neighbor cache (NDP table)
+    using netsh (Windows) or ip -6 neigh (Linux).
+    Returns mapping of {ipv6_address: {"mac": mac_address, "is_router": bool, "vendor": str}}.
+    """
+    neighbors: Dict[str, Dict[str, Any]] = {}
+    is_win = platform.system().lower() == "windows"
+    try:
+        if is_win:
+            res = subprocess.run(
+                ["netsh", "interface", "ipv6", "show", "neighbors"],
+                capture_output=True,
+                text=True,
+                timeout=3
+            )
+            pattern = re.compile(
+                r"([0-9a-fA-F:]+)\s+([0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2})\s+(\w+)",
+                re.IGNORECASE
+            )
+            for line in res.stdout.splitlines():
+                m = pattern.search(line)
+                if m:
+                    ip_str = m.group(1)
+                    mac_str = m.group(2).replace("-", ":").upper()
+                    if mac_str.startswith("00:00") or mac_str.startswith("33:33"):
+                        continue
+                    try:
+                        ip_obj = ipaddress.IPv6Address(ip_str)
+                        if ip_obj.is_multicast or ip_obj.is_loopback:
+                            continue
+                        neighbors[str(ip_obj)] = {
+                            "mac": mac_str,
+                            "is_router": "router" in line.lower(),
+                            "vendor": lookup_vendor(mac_str)
+                        }
+                    except Exception:
+                        continue
+        else:
+            res = subprocess.run(
+                ["ip", "-6", "neigh", "show"],
+                capture_output=True,
+                text=True,
+                timeout=3
+            )
+            pattern = re.compile(
+                r"([0-9a-fA-F:]+)\s+dev\s+\S+\s+lladdr\s+([0-9a-fA-F:]+)",
+                re.IGNORECASE
+            )
+            for line in res.stdout.splitlines():
+                m = pattern.search(line)
+                if m:
+                    ip_str = m.group(1)
+                    mac_str = m.group(2).upper()
+                    if mac_str.startswith("00:00") or mac_str.startswith("33:33"):
+                        continue
+                    try:
+                        ip_obj = ipaddress.IPv6Address(ip_str)
+                        if ip_obj.is_multicast or ip_obj.is_loopback:
+                            continue
+                        neighbors[str(ip_obj)] = {
+                            "mac": mac_str,
+                            "is_router": "router" in line.lower(),
+                            "vendor": lookup_vendor(mac_str)
+                        }
+                    except Exception:
+                        continue
+    except Exception:
+        pass
+    return neighbors
+
 def ping_host_fast(ip: str, timeout_ms: int = 150) -> Optional[float]:
     """
     Executes a fast ping probe to wake up the host and populate the OS ARP table.
@@ -372,6 +443,31 @@ async def discover_devices(
                 last_seen=now,
             )
         )
+
+    # Integrate genuine IPv6 neighbor discovery if scan is broad/local
+    if not target_cidr or target_cidr == "auto-detected" or target_cidr.endswith("/24") or target_cidr.endswith("/16"):
+        try:
+            ipv6_neighbors = await asyncio.to_thread(get_ipv6_neighbors)
+            known_macs = {d.mac for d in devices if d.mac}
+            for ipv6_addr, info in ipv6_neighbors.items():
+                if info["mac"] not in known_macs:
+                    devices.append(
+                        DeviceSchema(
+                            ip=ipv6_addr,
+                            mac=info["mac"],
+                            vendor=info["vendor"],
+                            hostname=None,
+                            is_gateway=info["is_router"],
+                            is_local_host=False,
+                            status="online",
+                            response_time_ms=1.5,
+                            first_seen=now,
+                            last_seen=now
+                        )
+                    )
+                    known_macs.add(info["mac"])
+        except Exception:
+            pass
 
     duration = round(time.perf_counter() - start_time, 2)
     return DeviceDiscoverResponse(

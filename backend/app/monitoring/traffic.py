@@ -29,12 +29,19 @@ def format_speed(bytes_per_sec: float) -> str:
     else:
         return f"{bytes_per_sec / (1024 * 1024 * 1024):.2f} GB/s"
 
-def calculate_health_score(latency_ms: Optional[float], packet_loss: float = 0.0) -> int:
+def calculate_health_score(
+    latency_ms: Optional[float],
+    packet_loss: float = 0.0,
+    jitter_ms: Optional[float] = None,
+    is_connected: bool = True
+) -> int:
     """Computes a deterministic network health score between 0 and 100."""
-    score = 100
+    if not is_connected:
+        return 0
+    score = 100.0
     if latency_ms is None:
-        return 20
-    if latency_ms > 150:
+        score -= 40
+    elif latency_ms > 150:
         score -= 40
     elif latency_ms > 80:
         score -= 20
@@ -44,9 +51,12 @@ def calculate_health_score(latency_ms: Optional[float], packet_loss: float = 0.0
     if packet_loss > 10:
         score -= 40
     elif packet_loss > 0:
-        score -= int(packet_loss * 2)
+        score -= float(packet_loss * 2)
 
-    return max(10, min(100, score))
+    if jitter_ms and jitter_ms > 15.0:
+        score -= min(15.0, (jitter_ms - 15.0) * 0.5)
+
+    return max(0, min(100, int(round(score))))
 
 class TrafficMonitor:
     def __init__(self):
@@ -68,6 +78,16 @@ class TrafficMonitor:
         self.history: List[Dict[str, Any]] = []
         self.latest_telemetry: Optional[TelemetryMessage] = None
         self._db_persist_counter: int = 0
+
+        # Jitter, outage, and peak telemetry tracking
+        self._recent_rtts: List[float] = []
+        self._current_jitter_ms: float = 0.0
+        self.is_in_outage: bool = False
+        self.outage_start_time: Optional[datetime] = None
+        self.total_outages: int = 0
+        self.last_outage_duration_seconds: float = 0.0
+        self.peak_download_bytes_sec: float = 0.0
+        self.peak_upload_bytes_sec: float = 0.0
 
     @property
     def active_connections(self) -> Set[WebSocket]:
@@ -224,6 +244,39 @@ class TrafficMonitor:
                 is_net_online, icmp_latency, packet_loss = await asyncio.to_thread(check_internet_connectivity)
                 tcp_latency = await asyncio.to_thread(measure_tcp_connect_latency, "1.1.1.1", 53, 0.3)
 
+                # Outage state tracking
+                if not is_net_online:
+                    if not self.is_in_outage:
+                        self.is_in_outage = True
+                        self.outage_start_time = datetime.now(timezone.utc)
+                        self.total_outages += 1
+                else:
+                    if self.is_in_outage:
+                        self.is_in_outage = False
+                        if self.outage_start_time:
+                            self.last_outage_duration_seconds = round(
+                                (datetime.now(timezone.utc) - self.outage_start_time).total_seconds(), 2
+                            )
+                        self.outage_start_time = None
+
+                # Jitter calculation using RFC 3550 smoothing
+                effective_latency = icmp_latency if icmp_latency is not None else tcp_latency
+                if effective_latency is not None and effective_latency > 0:
+                    if self._recent_rtts:
+                        diff = abs(effective_latency - self._recent_rtts[-1])
+                        self._current_jitter_ms = round(
+                            self._current_jitter_ms + (diff - self._current_jitter_ms) / 16.0, 2
+                        )
+                    self._recent_rtts.append(effective_latency)
+                    if len(self._recent_rtts) > 20:
+                        self._recent_rtts.pop(0)
+
+                # Peak bandwidth tracking
+                if download_rate > self.peak_download_bytes_sec:
+                    self.peak_download_bytes_sec = download_rate
+                if upload_rate > self.peak_upload_bytes_sec:
+                    self.peak_upload_bytes_sec = upload_rate
+
                 now_iso = datetime.now(timezone.utc).isoformat()
 
                 msg = TelemetryMessage(
@@ -239,7 +292,10 @@ class TrafficMonitor:
                     packet_loss_pct=packet_loss,
                     interface=active_iface_name,
                     is_connected=is_net_online,
-                    tcp_latency_ms=tcp_latency
+                    tcp_latency_ms=tcp_latency,
+                    jitter_ms=self._current_jitter_ms if self._current_jitter_ms > 0 else None,
+                    outage_active=self.is_in_outage,
+                    total_outages=self.total_outages
                 )
 
                 self.latest_telemetry = msg

@@ -73,6 +73,17 @@ export const Layout: React.FC<LayoutProps> = ({
           onOpenNotifications={() => setNotificationsOpen(true)}
         />
 
+        {!isConnected && (
+          <div className="bg-amber-500/10 border-b border-amber-500/30 px-6 py-2.5 flex items-center justify-between text-xs text-amber-300">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping inline-block" />
+              <span className="font-medium">Live Telemetry Stream Disconnected</span>
+              <span className="text-amber-400/80 hidden sm:inline">— Automatically attempting reconnection in background...</span>
+            </div>
+            <span className="text-[11px] text-amber-400/70 font-mono">BACKEND: 127.0.0.1:8000</span>
+          </div>
+        )}
+
         <main className="flex-1 overflow-y-auto p-6 bg-cyber-bg">
           <div className="max-w-7xl mx-auto space-y-6">
             {children}

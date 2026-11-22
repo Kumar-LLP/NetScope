@@ -6,6 +6,7 @@ from app.models.entities import (
     NetworkMetricModel,
     PingResultModel,
     DNSResultModel,
+    TracerouteResultModel,
     PortDiagnosticModel,
     SecurityFindingModel,
     ApplicationSettingsModel,
@@ -13,6 +14,7 @@ from app.models.entities import (
     NetworkAnomalyModel,
     DeviceObservationModel,
     IntelligenceEventModel,
+    AlertNotificationModel,
 )
 
 __all__ = [
@@ -23,6 +25,7 @@ __all__ = [
     "NetworkMetricModel",
     "PingResultModel",
     "DNSResultModel",
+    "TracerouteResultModel",
     "PortDiagnosticModel",
     "SecurityFindingModel",
     "ApplicationSettingsModel",
@@ -30,4 +33,5 @@ __all__ = [
     "NetworkAnomalyModel",
     "DeviceObservationModel",
     "IntelligenceEventModel",
+    "AlertNotificationModel",
 ]

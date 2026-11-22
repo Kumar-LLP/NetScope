@@ -219,6 +219,7 @@ NetScope manages all database schema changes strictly through Alembic:
 2. **Migration Versions**:
    - `577e827427ad`: Initial baseline schema creating core tables (`network_interfaces`, `network_devices`, `network_scans`, `scan_results`, `network_metrics`, `ping_results`, `dns_results`, `port_diagnostics`, `security_findings`, `application_settings`).
    - `2ca1594d866b`: Incremental migration adding advanced intelligence tables (`network_anomalies`, `packet_capture_sessions`, `device_observations`, `intelligence_events`).
+   - `3da7195e912c`: Incremental migration adding `traceroute_results` and `alert_notifications` tables.
 
 3. **CLI Commands**:
    ```bash
@@ -237,15 +238,28 @@ NetScope manages all database schema changes strictly through Alembic:
 
 ## 💾 Backup, Checkpointing & Disaster Recovery
 
-### 1. Online Hot Backup (Zero Downtime)
-Because NetScope uses SQLite WAL mode, hot backups can be taken while the application is actively recording live metrics:
+### 1. Online Hot Backup API (Zero Downtime)
+NetScope provides native API endpoints for non-blocking online snapshots:
+```bash
+# Trigger an atomic snapshot
+curl -X POST "http://127.0.0.1:8000/api/database/backup"
 
-**Using Python `sqlite3` Online Backup API:**
+# List existing backup snapshots
+curl -X GET "http://127.0.0.1:8000/api/database/backups"
+
+# Restore from backup snapshot
+curl -X POST "http://127.0.0.1:8000/api/database/restore" \
+     -H "Content-Type: application/json" \
+     -d '{"filename": "netscope_backup_20261122_195500.db"}'
+```
+
+### 2. Python `sqlite3` Online Backup Implementation
+Because NetScope uses SQLite WAL mode, hot backups execute while the application actively records live metrics:
 ```python
 import sqlite3
 
 src = sqlite3.connect("backend/data/netscope.db")
-dst = sqlite3.connect("backend/data/netscope_backup.db")
+dst = sqlite3.connect("backend/data/backups/netscope_backup.db")
 with dst:
     src.backup(dst, pages=100)
 dst.close()

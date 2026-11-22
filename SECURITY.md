@@ -5,8 +5,9 @@ NetScope actively maintains security patches for the following versions:
 
 | Version | Supported |
 | :--- | :--- |
-| 1.0.x | :white_check_mark: Yes |
-| < 1.0 | :x: No |
+| 2.0.x | :white_check_mark: Yes (Current Production Release) |
+| 1.4.x | :white_check_mark: Yes |
+| < 1.4 | :x: No |
 
 ---
 
@@ -14,9 +15,12 @@ NetScope actively maintains security patches for the following versions:
 NetScope is strictly designed as an observability, diagnostic, and cybersecurity auditing tool. It is engineered with defense-in-depth principles:
 
 1. **Non-Elevated Privilege Safe Operations**: Standard dashboard operations run with ordinary user permissions on Windows 11 and Linux without requiring administrative or root rights.
-2. **Explicit Port Scan Authorization**: The backend enforces an explicit authorization confirmation flag before executing any TCP port probes.
-3. **Zero Shell Interpolation**: All external process invocations (`ping`, `tracert`, `arp`) use tokenized argument arrays via Python's `subprocess.run(["cmd", "arg"])` with `shell=True` strictly forbidden.
-4. **Zero Traffic Payload Capture**: NetScope only inspects performance counters and hardware headers. It never captures, inspects, or stores private plaintext application payload packets or credentials.
+2. **Strict Loopback Binding**: Binds strictly to `127.0.0.1` by default, preventing unauthorized external access.
+3. **Explicit Port Scan Authorization & IP Pinning**: The backend enforces server-side authorization confirmation and pins resolved target IPs to prevent DNS rebinding attacks.
+4. **Zero Shell Interpolation**: All external process invocations (`ping`, `tracert`, `traceroute`, `arp`, `netsh`) use tokenized argument arrays via Python's `subprocess.run(["cmd", "arg"])` with `shell=True` strictly forbidden.
+5. **Zero Traffic Payload Capture**: NetScope only inspects performance counters and protocol headers. It never captures, inspects, or stores private plaintext application payload packets or credentials.
+6. **CWE-1236 Spreadsheet Formula Injection Defense**: All exported CSV files neutralize formula trigger characters (`=`, `+`, `-`, `@`) with safe quote escaping.
+7. **Path Traversal Protection**: Database backup and restore operations strictly validate filenames, preventing directory traversal attacks.
 
 ---
 

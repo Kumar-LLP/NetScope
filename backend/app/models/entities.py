@@ -122,6 +122,18 @@ class DNSResultModel(Base):
     created_at = Column(DateTime, default=utcnow)
 
 
+class TracerouteResultModel(Base):
+    __tablename__ = "traceroute_results"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    target = Column(String(255), nullable=False, index=True)
+    total_hops = Column(Integer, nullable=False, default=0)
+    status = Column(String(32), nullable=False, default="completed") # 'completed', 'timed_out', 'error'
+    hops_json = Column(Text, nullable=False) # JSON array of hops
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow, index=True)
+
+
 class PortDiagnosticModel(Base):
     __tablename__ = "port_diagnostics"
 
@@ -239,5 +251,23 @@ class IntelligenceEventModel(Base):
     explanation = Column(Text, nullable=False)
     recommended_action = Column(Text, nullable=False)
     investigation_status = Column(String(32), default="unreviewed") # 'unreviewed', 'investigating', 'acknowledged', 'resolved', 'dismissed'
+    resolved_at = Column(DateTime, nullable=True)
+
+
+class AlertNotificationModel(Base):
+    __tablename__ = "alert_notifications"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    alert_type = Column(String(64), nullable=False, index=True) # 'anomaly', 'intelligence', 'security', 'system'
+    severity = Column(String(16), nullable=False, index=True) # 'critical', 'high', 'medium', 'low', 'info'
+    title = Column(String(255), nullable=False)
+    message = Column(Text, nullable=False)
+    target = Column(String(255), nullable=True)
+    source = Column(String(64), nullable=False, default="netscope_engine")
+    status = Column(String(32), default="active", index=True) # 'active', 'acknowledged', 'resolved'
+    dispatched_webhook = Column(Boolean, default=False)
+    dispatched_email = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=utcnow, index=True)
+    acknowledged_at = Column(DateTime, nullable=True)
     resolved_at = Column(DateTime, nullable=True)
 

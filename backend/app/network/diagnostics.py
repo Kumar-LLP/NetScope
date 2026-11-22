@@ -101,6 +101,7 @@ def run_dns_lookup(domain: str, record_type: str = "ALL", custom_server: Optiona
     """
     import dns.resolver
     import dns.exception
+    import dns.reversename
 
     domain = sanitize_target(domain)
     r_type_clean = record_type.strip().upper()
@@ -109,6 +110,15 @@ def run_dns_lookup(domain: str, record_type: str = "ALL", custom_server: Optiona
             f"Unsupported DNS record type '{record_type}'. "
             f"Supported types: {', '.join(sorted(SUPPORTED_DNS_TYPES))}."
         )
+
+    # Automatic reverse pointer resolution if PTR is requested with an IP address
+    query_target = domain
+    if r_type_clean == "PTR":
+        try:
+            ipaddress.ip_address(domain)
+            query_target = str(dns.reversename.from_address(domain))
+        except ValueError:
+            pass
 
     resolver = dns.resolver.Resolver()
     if custom_server:
@@ -134,7 +144,7 @@ def run_dns_lookup(domain: str, record_type: str = "ALL", custom_server: Optiona
 
     for qtype in types_to_query:
         try:
-            answers = resolver.resolve(domain, qtype, lifetime=2.0)
+            answers = resolver.resolve(query_target, qtype, lifetime=2.0)
             records[qtype] = [str(r.to_text()) for r in answers]
             statuses_by_type[qtype] = "success" if records[qtype] else "no_answer"
         except dns.resolver.NXDOMAIN:

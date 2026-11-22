@@ -23,18 +23,19 @@ NetScope provides a cyber-themed, high-contrast dark interface optimized for Net
 
 ## ⚡ Overview Dashboard
 
-- **Health Score**: A composite metric (0-100) calculated from latency, packet loss, and critical security findings.
-- **Hardware Telemetry**: Displays current Download/Upload rates (KB/s), ICMP RTT (ms), and packet loss percentage.
+- **Health Score**: A composite metric (0-100) calculated from latency, packet loss, network jitter, and connection stability.
+- **Hardware Telemetry**: Displays current Download/Upload rates (KB/s), ICMP RTT (ms), statistical Jitter (ms), and packet loss percentage.
 - **Gateway & IP Cards**: Shows your current local IP, subnet CIDR, default gateway IP, and resolved MAC address.
+- **Outage & Peak Tracking**: Displays total outage incidents, last outage duration, and peak download/upload throughput.
 
 ---
 
 ## 🔍 Device Discovery
 
 1. **Subnet Input**: By default, NetScope automatically detects your local subnet CIDR (e.g. `192.168.1.0/24`). You can enter any local subnet CIDR within the detected network.
-2. **Start Discovery Sweep**: Initiates concurrent, non-blocking TCP socket probes (ports 80, 443, 22, 445, 139) followed by ARP cache inspection.
+2. **Start Discovery Sweep**: Initiates concurrent, non-blocking TCP socket probes (ports 80, 443, 22, 445, 139) followed by ARP cache inspection and IPv6 neighbor discovery.
 3. **Device Inventory**:
-   - Lists IP address, MAC address, detected vendor (from IEEE OUI database), and host status.
+   - Lists IP address (IPv4 and IPv6), MAC address, detected vendor (from IEEE OUI database), and host status.
    - Click any device to edit its custom name, assign a category (Workstation, Server, IoT, Router), or mark it as trusted.
    - Quick action buttons allow initiating a Ping or Port Scan directly against the device IP.
 
@@ -45,6 +46,23 @@ NetScope provides a cyber-themed, high-contrast dark interface optimized for Net
 - **Interactive Canvas**: Pan, zoom, and drag nodes to visualize your local network architecture.
 - **Hierarchical Layout**: Internet Uplink → Default Gateway → Local Host → Discovered Subnet Devices.
 - **Live Node Inspection**: Click any node to open the detail drawer showing latency, MAC vendor, and connection status.
+
+---
+
+## 🧰 Diagnostic Suite
+
+1. **Ping**: Measure round-trip latency (min/avg/max) and packet loss with full database history logging.
+2. **DNS**: Query A, AAAA, MX, NS, CNAME, TXT, SOA, and PTR records with automatic reverse pointer syntax.
+3. **Traceroute**: Hop-by-hop latency and route determination with persistent history audit tracking.
+4. **IP Subnet Calculator**: Mathematical decomposition of IPv4 and IPv6 CIDRs (usable host ranges, wildcards, netmasks, binary representations).
+
+---
+
+## ⚙️ Settings & Database Management
+
+1. **Database Online Backups**: Create non-blocking online SQLite snapshots at any time with one click.
+2. **Database Restore**: Restores the live database from existing backup archives with integrity validation and path traversal defenses.
+3. **Alert Notifications**: Configure Webhook URLs and SMTP email channels to dispatch instant alerts when critical anomalies occur.
 
 ---
 

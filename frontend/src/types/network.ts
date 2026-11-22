@@ -33,6 +33,11 @@ export interface NetworkOverview {
   upload_kbps: number;
   health_score: number;
   connected_devices_count: number;
+  jitter_ms?: number | null;
+  peak_download_kbps?: number;
+  peak_upload_kbps?: number;
+  total_outages?: number;
+  last_outage_seconds?: number;
 }
 
 export interface DiscoveredDevice {
@@ -200,6 +205,42 @@ export interface TelemetryPayload {
   packet_loss_pct: number;
   interface: string;
   is_connected: boolean;
+  jitter_ms?: number | null;
+  outage_active?: boolean;
+  total_outages?: number;
+}
+
+export interface DatabaseBackupItem {
+  filename: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface AlertNotification {
+  id?: number;
+  alert_type: string;
+  severity: 'low' | 'medium' | 'high' | 'critical' | 'info';
+  title: string;
+  message: string;
+  target?: string | null;
+  source: string;
+  status: 'active' | 'acknowledged' | 'resolved';
+  dispatched_webhook: boolean;
+  dispatched_email: boolean;
+  created_at?: string;
+  acknowledged_at?: string | null;
+  resolved_at?: string | null;
+}
+
+export interface AlertPreferences {
+  webhook_url?: string;
+  email_enabled?: boolean;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_user?: string;
+  smtp_password?: string;
+  recipient_email?: string;
+  min_severity?: string;
 }
 
 export interface AnomalyEvent {

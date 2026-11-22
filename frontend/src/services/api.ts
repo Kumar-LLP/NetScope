@@ -19,7 +19,10 @@ import {
   LearningTopic,
   PaginatedDevicesResponse,
   IntelligenceEvent,
-  PacketCaptureSession
+  PacketCaptureSession,
+  DatabaseBackupItem,
+  AlertNotification,
+  AlertPreferences
 } from '../types/network';
 
 const API_BASE = (import.meta as any).env?.VITE_API_URL || '/api';
@@ -440,6 +443,96 @@ export const api = {
       method: 'POST'
     });
     if (!res.ok) throw new Error('Failed to prune database history');
+    return res.json();
+  },
+
+  async getDatabaseBackups(): Promise<DatabaseBackupItem[]> {
+    const res = await fetch(`${API_BASE}/database/backups`);
+    if (!res.ok) throw new Error('Failed to list database backups');
+    return res.json();
+  },
+
+  async createDatabaseBackup(): Promise<any> {
+    const res = await fetch(`${API_BASE}/database/backup`, { method: 'POST' });
+    if (!res.ok) throw new Error('Failed to create database backup');
+    return res.json();
+  },
+
+  async restoreDatabaseBackup(filename: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/database/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to restore database' }));
+      throw new Error(err.detail || 'Failed to restore database');
+    }
+    return res.json();
+  },
+
+  async getAlerts(status?: string, severity?: string): Promise<AlertNotification[]> {
+    const params = new URLSearchParams();
+    if (status) params.set('status', status);
+    if (severity) params.set('severity', severity);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await fetch(`${API_BASE}/alerts${qs}`);
+    if (!res.ok) throw new Error('Failed to fetch alerts');
+    return res.json();
+  },
+
+  async acknowledgeAlert(alertId: number): Promise<any> {
+    const res = await fetch(`${API_BASE}/alerts/${alertId}/acknowledge`, { method: 'POST' });
+    if (!res.ok) throw new Error('Failed to acknowledge alert');
+    return res.json();
+  },
+
+  async resolveAlert(alertId: number): Promise<any> {
+    const res = await fetch(`${API_BASE}/alerts/${alertId}/resolve`, { method: 'POST' });
+    if (!res.ok) throw new Error('Failed to resolve alert');
+    return res.json();
+  },
+
+  async getAlertPreferences(): Promise<AlertPreferences> {
+    const res = await fetch(`${API_BASE}/alerts/preferences`);
+    if (!res.ok) throw new Error('Failed to fetch alert preferences');
+    return res.json();
+  },
+
+  async updateAlertPreferences(prefs: AlertPreferences): Promise<AlertPreferences> {
+    const res = await fetch(`${API_BASE}/alerts/preferences`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(prefs)
+    });
+    if (!res.ok) throw new Error('Failed to update alert preferences');
+    return res.json();
+  },
+
+  async testAlertNotification(): Promise<any> {
+    const res = await fetch(`${API_BASE}/alerts/test`, { method: 'POST' });
+    if (!res.ok) throw new Error('Failed to dispatch test alert');
+    return res.json();
+  },
+
+  async getPingHistory(target?: string): Promise<any[]> {
+    const qs = target ? `?target=${encodeURIComponent(target)}` : '';
+    const res = await fetch(`${API_BASE}/diagnostics/ping/history${qs}`);
+    if (!res.ok) throw new Error('Failed to fetch ping history');
+    return res.json();
+  },
+
+  async getDNSHistory(domain?: string): Promise<any[]> {
+    const qs = domain ? `?domain=${encodeURIComponent(domain)}` : '';
+    const res = await fetch(`${API_BASE}/diagnostics/dns/history${qs}`);
+    if (!res.ok) throw new Error('Failed to fetch DNS history');
+    return res.json();
+  },
+
+  async getTracerouteHistory(target?: string): Promise<any[]> {
+    const qs = target ? `?target=${encodeURIComponent(target)}` : '';
+    const res = await fetch(`${API_BASE}/diagnostics/traceroute/history${qs}`);
+    if (!res.ok) throw new Error('Failed to fetch traceroute history');
     return res.json();
   }
 };

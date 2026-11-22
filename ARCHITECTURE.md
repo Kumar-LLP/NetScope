@@ -90,5 +90,16 @@ This document details the architectural principles, component interactions, and 
 
 ### 6. Data Persistence & Authoritative Alembic Migrations
 - **SQLite WAL Mode**: Configured with `PRAGMA journal_mode=WAL` for concurrent reader/writer operations without lock contention.
-- **Alembic Authoritative Versioning**: Database initialization is strictly managed via Alembic migrations (`577e827427ad` base + `2ca1594d866b` intelligence extensions), executed automatically on application startup.
+- **Alembic Authoritative Versioning**: Database initialization is strictly managed via Alembic migrations (`577e827427ad` base + `2ca1594d866b` intelligence extensions + `3da7195e912c` traceroute/alerts), executed automatically on application startup.
 - **Granular Data Retention**: Multi-tier retention policies allow independent cleanup cycles for metrics (7d), diagnostics (14d), discovery scans (30d), and security audit records (90d).
+
+### 7. Database Online Backup & Disaster Recovery Architecture
+- **Non-Blocking Online Snapshots**: Employs SQLite's native `sqlite3.Connection.backup()` API to write atomic snapshots to `backend/data/backups/`.
+- **Integrity Validation**: Verified restore mechanism performing SQLite header validation (`SQLite format 3\x00`) and `PRAGMA integrity_check` before hot restoration.
+- **Path Traversal Defenses**: Strictly validates backup file paths and disallows directory traversal metacharacters.
+
+### 8. Central Alert & Notification Dispatch Architecture
+- **Multi-Channel Dispatcher (`app.alerts.manager`)**:
+  - Asynchronously dispatches critical and high-severity security notifications to external Webhooks (HTTP POST) and SMTP email recipients.
+  - Operator preferences stored persistently in `application_settings`.
+  - Full lifecycle tracking: active, acknowledged, and resolved states with operator audit timestamps.

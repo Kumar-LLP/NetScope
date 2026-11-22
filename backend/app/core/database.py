@@ -1,5 +1,8 @@
 import logging
 import asyncio
+import sqlite3
+from typing import Optional, Dict, Any, List
+from datetime import datetime, timezone
 from pathlib import Path
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import declarative_base
@@ -63,3 +66,102 @@ async def init_db():
     except Exception as e:
         logger.error(f"Critical error during authoritative database migration: {e}")
         raise RuntimeError(f"Database initialization failed: {e}") from e
+
+def create_database_backup(backup_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """
+    Creates an atomic online snapshot of the SQLite database using sqlite3.backup().
+    Guarantees non-blocking operations while WAL mode is active.
+    """
+    if backup_dir is None:
+        backup_dir = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    backup_filename = f"netscope_backup_{timestamp}.db"
+    backup_path = backup_dir / backup_filename
+
+    raw_db_path = settings.SYNC_DATABASE_URL.replace("sqlite:///", "")
+    source_db_file = Path(raw_db_path)
+
+    if not source_db_file.exists():
+        raise FileNotFoundError(f"Source database file '{source_db_file}' does not exist.")
+
+    source_conn = sqlite3.connect(str(source_db_file))
+    dest_conn = sqlite3.connect(str(backup_path))
+    try:
+        source_conn.backup(dest_conn)
+    finally:
+        dest_conn.close()
+        source_conn.close()
+
+    size_bytes = backup_path.stat().st_size
+    return {
+        "filename": backup_filename,
+        "path": str(backup_path),
+        "size_bytes": size_bytes,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+
+def restore_database_backup(backup_filename: str, backup_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """
+    Performs atomic restore from a validated SQLite backup file into the live database.
+    Enforces strict path traversal defenses, SQLite file header validation, and integrity checks.
+    """
+    clean_name = backup_filename.strip()
+    if ".." in clean_name or "/" in clean_name or "\\" in clean_name:
+        raise ValueError("Invalid backup filename. Path traversal characters not permitted.")
+    if not clean_name.endswith(".db"):
+        raise ValueError("Backup file must have a .db extension.")
+
+    if backup_dir is None:
+        backup_dir = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
+    backup_path = backup_dir / clean_name
+
+    if not backup_path.exists():
+        raise FileNotFoundError(f"Backup file '{clean_name}' not found.")
+
+    with open(backup_path, "rb") as f:
+        header = f.read(16)
+        if header != b"SQLite format 3\x00":
+            raise ValueError("Invalid database backup file: Missing SQLite format header.")
+
+    test_conn = sqlite3.connect(str(backup_path))
+    try:
+        res = test_conn.execute("PRAGMA integrity_check;").fetchone()
+        if not res or res[0] != "ok":
+            raise ValueError(f"Backup file integrity check failed: {res[0] if res else 'Unknown'}")
+    finally:
+        test_conn.close()
+
+    raw_db_path = settings.SYNC_DATABASE_URL.replace("sqlite:///", "")
+    source_db_file = Path(raw_db_path)
+
+    backup_conn = sqlite3.connect(str(backup_path))
+    live_conn = sqlite3.connect(str(source_db_file))
+    try:
+        backup_conn.backup(live_conn)
+    finally:
+        live_conn.close()
+        backup_conn.close()
+
+    return {
+        "status": "success",
+        "message": f"Successfully restored database from backup '{clean_name}'",
+        "restored_at": datetime.now(timezone.utc).isoformat()
+    }
+
+def list_database_backups(backup_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Lists available backup archives with file size and timestamp metadata."""
+    if backup_dir is None:
+        backup_dir = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
+    if not backup_dir.exists():
+        return []
+    backups = []
+    for file in sorted(backup_dir.glob("*.db"), key=lambda f: f.stat().st_mtime, reverse=True):
+        st = file.stat()
+        backups.append({
+            "filename": file.name,
+            "size_bytes": st.st_size,
+            "created_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+        })
+    return backups

@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.0] - 2026-11-22
+
+### 🚀 Added
+- **Database Online Backup & Restore API (Part 2.2 & 14.9)**:
+  - Atomic online snapshot creation using SQLite's native `sqlite3.Connection.backup()` to `backend/data/backups/`.
+  - Non-blocking online snapshot creation without transaction locks while SQLite WAL mode is active.
+  - Validated restore endpoint (`POST /api/database/restore`) with SQLite header verification (`SQLite format 3\x00`), `PRAGMA integrity_check` validation, and path traversal rejection.
+  - Interactive backup management in Settings page with one-click snapshot creation, file size metadata, and restore controls.
+- **Advanced Network Monitoring & Telemetry (Part 3)**:
+  - **Network Jitter Calculation**: RFC 3550 statistical smoothing algorithm tracking variance in round-trip-time latency across consecutive telemetry cycles.
+  - **Network Outage Detection & Duration Tracking**: Stateful tracking of connection drops, active outage state, total outage incidents, and last outage duration in seconds.
+  - **Peak Bandwidth Detection**: Continuous capture of highest observed download and upload rates.
+  - **Mathematical Health Scoring**: Refined 0-100 score algorithm factoring packet loss %, round-trip latency, jitter, and connection status.
+- **Diagnostics Persistence & PTR Reverse Lookup (Part 6)**:
+  - Introduced `TracerouteResultModel` to persist hop-by-hop traceroute execution records in the database.
+  - Added dedicated historical query endpoints: `GET /api/diagnostics/ping/history`, `GET /api/diagnostics/dns/history`, and `GET /api/diagnostics/traceroute/history`.
+  - Automatic PTR reverse pointer formatting (`dns.reversename.from_address`) when querying IP addresses against DNS resolvers.
+- **Centralized Alert & Notification Dispatch Engine (Part 10)**:
+  - Dedicated `AlertManager` service supporting Webhook dispatch (HTTP POST) and optional SMTP email dispatch.
+  - Configurable operator notification preferences (Webhook URL, minimum severity filter, SMTP host/port) stored in `application_settings`.
+  - Full alert management endpoints: `GET /api/alerts`, `POST /api/alerts/{id}/acknowledge`, `POST /api/alerts/{id}/resolve`, `GET /api/alerts/preferences`, `POST /api/alerts/preferences`, `POST /api/alerts/test`.
+- **Real Hardware IPv6 Neighbor Discovery (Part 4)**:
+  - Interrogates operating system IPv6 neighbor cache (`netsh interface ipv6 show neighbors` on Windows / `ip -6 neigh` on Linux).
+  - Automatically identifies IPv6 link-local and global unicast addresses and routers on the local link.
+- **Frontend NOC Polish & Resilience (Part 11)**:
+  - Animated connection-loss banner displayed prominently across the main viewport on WebSocket disconnection.
+  - Animated CSS loading skeletons for KPI metric cards to eliminate Cumulative Layout Shift (CLS).
+  - Live Jitter, Peak Throughput, and Outage telemetry displayed in Overview dashboard.
+  - New Backup Management and Notification Dispatch controls in Settings page.
+- **Expanded Test Suite (53 Automated Tests - 100% Pass Rate)**:
+  - Added test cases covering online backup/restore, traceroute persistence, diagnostic history endpoints, PTR reverse lookup, alert lifecycle/preferences, and overview jitter telemetry.
+  - Verified 100% pass rate in ~32s on Windows 11 Enterprise.
+
+---
+
 ## [1.4.0] - 2026-11-10
 
 ### 🚀 Added

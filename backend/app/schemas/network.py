@@ -40,6 +40,11 @@ class OverviewResponse(BaseModel):
     upload_kbps: float = 0.0
     health_score: int = 100
     connected_devices_count: int = 0
+    jitter_ms: Optional[float] = None
+    peak_download_kbps: float = 0.0
+    peak_upload_kbps: float = 0.0
+    total_outages: int = 0
+    last_outage_seconds: float = 0.0
 
 class DeviceDiscoverRequest(BaseModel):
     cidr: Optional[str] = None
@@ -342,3 +347,61 @@ class TelemetryMessage(BaseModel):
     interface: str
     is_connected: bool
     gateway_connected: Optional[bool] = None
+    jitter_ms: Optional[float] = None
+    outage_active: bool = False
+    total_outages: int = 0
+
+
+class DatabaseBackupItem(BaseModel):
+    filename: str
+    size_bytes: int
+    created_at: str
+
+
+class DatabaseBackupResponse(BaseModel):
+    status: str
+    filename: Optional[str] = None
+    size_bytes: Optional[int] = None
+    created_at: Optional[str] = None
+    message: Optional[str] = None
+
+
+class DatabaseRestoreRequest(BaseModel):
+    filename: str
+
+
+class TracerouteResultSchema(BaseModel):
+    id: Optional[int] = None
+    target: str
+    total_hops: int
+    status: str
+    hops: List[TracerouteHop] = []
+    error_message: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+class AlertNotificationSchema(BaseModel):
+    id: Optional[int] = None
+    alert_type: str
+    severity: str
+    title: str
+    message: str
+    target: Optional[str] = None
+    source: str = "netscope_engine"
+    status: str = "active"
+    dispatched_webhook: bool = False
+    dispatched_email: bool = False
+    created_at: Optional[datetime] = None
+    acknowledged_at: Optional[datetime] = None
+    resolved_at: Optional[datetime] = None
+
+
+class AlertPreferencesSchema(BaseModel):
+    webhook_url: Optional[str] = ""
+    email_enabled: bool = False
+    smtp_host: Optional[str] = ""
+    smtp_port: int = 587
+    smtp_user: Optional[str] = ""
+    smtp_password: Optional[str] = ""
+    recipient_email: Optional[str] = ""
+    min_severity: str = "high"

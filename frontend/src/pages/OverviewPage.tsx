@@ -78,41 +78,49 @@ export const OverviewPage: React.FC = () => {
       </div>
 
       {/* Primary KPI Metrics Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          title="Health Score"
-          value={healthScore}
-          unit="/100"
-          subtitle={healthScore >= 80 ? "Optimal Connectivity" : "Impaired Link"}
-          icon={ShieldCheck}
-          variant={healthVariant}
-        />
+      {loading && !overview ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-28 bg-cyber-card/60 rounded-xl border border-cyber-border/40" />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <StatCard
+            title="Health Score"
+            value={healthScore}
+            unit="/100"
+            subtitle={healthScore >= 80 ? "Optimal Connectivity" : "Impaired Link"}
+            icon={ShieldCheck}
+            variant={healthVariant}
+          />
 
-        <StatCard
-          title="Active Gateway"
-          value={overview?.default_gateway || '192.168.1.1'}
-          subtitle={overview?.gateway_mac ? `MAC: ${overview.gateway_mac}` : 'Gateway Router'}
-          icon={Router}
-          variant="blue"
-        />
+          <StatCard
+            title="Active Gateway"
+            value={overview?.default_gateway || '192.168.1.1'}
+            subtitle={overview?.gateway_mac ? `MAC: ${overview.gateway_mac}` : 'Gateway Router'}
+            icon={Router}
+            variant="blue"
+          />
 
-        <StatCard
-          title="Current Latency"
-          value={telemetry?.ping_ms !== undefined && telemetry?.ping_ms !== null ? telemetry.ping_ms : (overview?.current_latency_ms || 14)}
-          unit="ms"
-          subtitle="RTT to Gateway / DNS"
-          icon={Activity}
-          variant="cyan"
-        />
+          <StatCard
+            title="Latency & Jitter"
+            value={telemetry?.ping_ms !== undefined && telemetry?.ping_ms !== null ? telemetry.ping_ms : (overview?.current_latency_ms || 14)}
+            unit="ms"
+            subtitle={overview?.jitter_ms ? `Jitter: ${overview.jitter_ms} ms • Loss: ${overview.packet_loss_pct}%` : "RTT to Gateway / DNS"}
+            icon={Activity}
+            variant="cyan"
+          />
 
-        <StatCard
-          title="Connected LAN Devices"
-          value={overview?.connected_devices_count || 1}
-          subtitle="Subnet Device Inventory"
-          icon={Cpu}
-          variant="purple"
-        />
-      </div>
+          <StatCard
+            title="Connected LAN Devices"
+            value={overview?.connected_devices_count || 1}
+            subtitle={overview?.total_outages ? `Outages: ${overview.total_outages} logged` : "Subnet Device Inventory"}
+            icon={Cpu}
+            variant="purple"
+          />
+        </div>
+      )}
 
       {/* Throughput Area Chart & Network Details */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -218,6 +226,20 @@ export const OverviewPage: React.FC = () => {
               <span className="text-cyber-subtext">DNS Nameservers</span>
               <span className="font-mono text-cyber-text">
                 {overview?.dns_servers.join(', ') || '1.1.1.1'}
+              </span>
+            </div>
+
+            <div className="flex justify-between py-1.5 border-b border-cyber-border/60">
+              <span className="text-cyber-subtext">Peak Throughput</span>
+              <span className="font-mono text-cyber-text">
+                ↓ {overview?.peak_download_kbps || 0} KB/s • ↑ {overview?.peak_upload_kbps || 0} KB/s
+              </span>
+            </div>
+
+            <div className="flex justify-between py-1.5 border-b border-cyber-border/60">
+              <span className="text-cyber-subtext">Outage Tracking</span>
+              <span className="font-mono text-cyber-text">
+                {overview?.total_outages ?? 0} incidents ({overview?.last_outage_seconds ?? 0}s last)
               </span>
             </div>
 

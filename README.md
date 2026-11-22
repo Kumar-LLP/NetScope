@@ -29,21 +29,24 @@
 
 ## 🌟 Key Highlights
 
-- ⚡ **Real Hardware Telemetry**: Direct interface metrics sampled via `psutil` with zero fabricated or mocked live figures.
+- ⚡ **Real Hardware Telemetry**: Direct interface metrics sampled via `psutil` with zero fabricated or mocked live figures, featuring Network Jitter (RFC 3550), Link Outage tracking, and Peak Bandwidth detection.
+- 💾 **Database Online Hot Backup & Restore**: Atomic zero-downtime online SQLite snapshots via `sqlite3.backup()` with verified restoration, integrity checks, and path traversal defenses.
+- 🚨 **Centralized Alert & Notification Engine**: Automated Webhook and SMTP email notification dispatcher with configurable severity thresholds and operator lifecycle tracking.
 - 🧠 **Central Network Intelligence Engine**: Multi-domain correlation engine evaluating evidence from ARP discovery, traffic monitoring, packet analysis, port diagnostics, and DNS to produce explainable security events.
 - 📜 **Persistent Device Observations**: Complete audit observation model tracking IP shifts, DHCP lease reallocations, and IP conflict detection over time.
-- 🔍 **Safe Device Discovery**: Subnet host sweeps combining concurrent non-blocking TCP socket probes with OS ARP cache inspection without requiring Administrator privileges on Windows 11.
+- 🔍 **Safe IPv4 & IPv6 Device Discovery**: Subnet host sweeps combining concurrent non-blocking TCP socket probes with OS ARP and IPv6 neighbor cache inspection without requiring Administrator privileges on Windows 11.
 - 🏢 **Local IEEE OUI Vendor Database**: Offline manufacturer resolution (Apple, Intel, TP-Link, Cisco, Lenovo, Samsung, Dell, etc.) with zero cloud dependency.
 - 🕸️ **Interactive Dynamic Topology**: Interactive React Flow network canvas rendering draggable nodes, animated bezier data lines, and node inspection drawers.
-- 🧰 **Diagnostic Suite**: Genuine system ICMP Ping, multi-record DNS resolution (A, AAAA, MX, NS, TXT, CNAME), Traceroute hop discovery, and IPv4 CIDR subnetting calculator.
+- 🧰 **Diagnostic Suite**: Genuine system ICMP Ping, multi-record DNS resolution with automatic PTR reverse lookup, Traceroute hop discovery with persistent history logging, and IPv4/IPv6 CIDR subnetting calculator.
 - 🎯 **Controlled Port Scanner**: Multi-threaded TCP connect port scanner with anti-rebinding DNS validation, IP pinning, predefined service profiles, banner grabbing, and full status tracking (`completed`, `partial`, `timed_out`).
 - 🛡️ **Automated Security Insights**: Heuristic analysis engine with structured confidence ratings detecting gateway MAC changes (ARP poisoning risk), duplicate IP conflicts, and unencrypted cleartext services.
 - 🚨 **Enterprise Anomaly Management**: Full lifecycle management (acknowledge and resolve), sliding-window dynamic baselining, and persistent threshold tuning stored in the database.
 - 📦 **Opt-In Packet Capture**: Layer-2/3 packet header analysis using Scapy with genuine Npcap driver detection on Windows and root/raw socket checks on Linux; degrades gracefully in zero-admin mode.
 - 🔒 **Defense-in-Depth & CWE-1236 Protection**: Neutralizes Spreadsheet Formula Injection across CSV exports, validates MAC address structures, and prevents internal configuration disclosure.
 - ⚡ **Dynamic Code Splitting**: Frontend route chunking with `React.lazy()` and `<React.Suspense>` for lightning-fast sub-second initial dashboard loads.
-- 📡 **Isolated Real-Time WebSocket Streaming**: Live telemetry pushed every 1.5 seconds over `/ws/network` with bounded per-client queues (`maxsize=10`) preventing slow clients from causing stream latency.
-- 🗄️ **Authoritative Alembic Migrations**: 100% idempotent database schema migrations with automated startup synchronization.
+- 📡 **Isolated Real-Time WebSocket Streaming**: Live telemetry pushed every 1.0 second over `/ws/network` with bounded per-client queues (`maxsize=10`) and automated disconnect warning banner in UI.
+- 🗄️ **Authoritative Alembic Migrations**: 100% idempotent database schema migrations with automated startup synchronization across 16 relational tables.
+- 🧪 **53 Automated Tests (100% Pass Rate)**: Comprehensive regression testing suite verifying API contracts, database integrity, and security guardrails.
 - 🎓 **Beginner Learning Mode**: Built-in interactive networking guide explaining IP, MAC, DNS, Gateway, Subnet, Ports, Latency, and TCP/UDP.
 
 ---

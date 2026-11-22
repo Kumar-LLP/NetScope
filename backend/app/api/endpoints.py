@@ -15,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, desc
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import (
+    get_db,
+    create_database_backup,
+    restore_database_backup,
+    list_database_backups
+)
+from app.alerts import alert_manager
 from app.schemas.network import (
     HealthResponse,
     InterfaceSchema,
@@ -43,7 +49,13 @@ from app.schemas.network import (
     AnomalySchema,
     LearningTopic,
     IntelligenceEventSchema,
-    DeviceObservationSchema
+    DeviceObservationSchema,
+    DatabaseBackupItem,
+    DatabaseBackupResponse,
+    DatabaseRestoreRequest,
+    TracerouteResultSchema,
+    AlertNotificationSchema,
+    AlertPreferencesSchema
 )
 from app.models.entities import (
     NetworkDeviceModel,
@@ -52,13 +64,15 @@ from app.models.entities import (
     NetworkMetricModel,
     PingResultModel,
     DNSResultModel,
+    TracerouteResultModel,
     PortDiagnosticModel,
     SecurityFindingModel,
     ApplicationSettingsModel,
     PacketCaptureSessionModel,
     NetworkAnomalyModel,
     DeviceObservationModel,
-    IntelligenceEventModel
+    IntelligenceEventModel,
+    AlertNotificationModel
 )
 from app.network.interfaces import get_network_interfaces, get_active_interface_ip, calculate_cidr
 from app.network.gateway import (
@@ -172,7 +186,8 @@ async def get_overview():
     is_gw_online, _, _ = await asyncio.to_thread(check_gateway_connectivity, gw)
     tcp_latency = await asyncio.to_thread(measure_tcp_connect_latency, "1.1.1.1", 53, 0.3)
 
-    health = calculate_health_score(icmp_latency, packet_loss)
+    jitter = traffic_monitor._current_jitter_ms if traffic_monitor._current_jitter_ms > 0 else None
+    health = calculate_health_score(icmp_latency, packet_loss, jitter, is_net_online)
 
     down_kbps = 0.0
     up_kbps = 0.0
@@ -197,7 +212,12 @@ async def get_overview():
         download_kbps=down_kbps,
         upload_kbps=up_kbps,
         health_score=health,
-        connected_devices_count=len(_cached_devices)
+        connected_devices_count=len(_cached_devices),
+        jitter_ms=jitter,
+        peak_download_kbps=round(traffic_monitor.peak_download_bytes_sec / 1024.0, 1),
+        peak_upload_kbps=round(traffic_monitor.peak_upload_bytes_sec / 1024.0, 1),
+        total_outages=traffic_monitor.total_outages,
+        last_outage_seconds=traffic_monitor.last_outage_duration_seconds
     )
 
 @router.get("/network/metrics")
@@ -644,14 +664,101 @@ async def dns_endpoint(payload: DNSRequest, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=422, detail=str(e))
 
 @router.post("/diagnostics/traceroute", response_model=TracerouteResponse)
-async def traceroute_endpoint(payload: TracerouteRequest):
-    """Executes network hop-by-hop traceroute."""
+async def traceroute_endpoint(payload: TracerouteRequest, db: AsyncSession = Depends(get_db)):
+    """Executes network hop-by-hop traceroute and persists execution audit record."""
     try:
-        return await asyncio.to_thread(run_traceroute, payload.target, payload.max_hops, payload.timeout_ms)
+        res = await asyncio.to_thread(run_traceroute, payload.target, payload.max_hops, payload.timeout_ms)
+        audit = TracerouteResultModel(
+            target=payload.target,
+            total_hops=res.total_hops,
+            status=res.status,
+            hops_json=json.dumps([h.model_dump() for h in res.hops]),
+            error_message=res.error_message
+        )
+        db.add(audit)
+        await db.commit()
+        return res
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/diagnostics/ping/history")
+async def get_ping_history(
+    target: Optional[str] = Query(None),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieves historical ICMP ping test executions."""
+    query = select(PingResultModel).order_by(PingResultModel.created_at.desc())
+    if target:
+        query = query.where(PingResultModel.target == target.strip())
+    res = await db.execute(query.limit(limit))
+    rows = res.scalars().all()
+    return [
+        {
+            "id": r.id,
+            "target": r.target,
+            "packets_sent": r.packets_sent,
+            "packets_received": r.packets_received,
+            "min_rtt_ms": r.min_rtt_ms,
+            "avg_rtt_ms": r.avg_rtt_ms,
+            "max_rtt_ms": r.max_rtt_ms,
+            "packet_loss_pct": r.packet_loss_pct,
+            "created_at": r.created_at.isoformat() if r.created_at else None
+        }
+        for r in rows
+    ]
+
+@router.get("/diagnostics/dns/history")
+async def get_dns_history(
+    domain: Optional[str] = Query(None),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieves historical DNS query executions."""
+    query = select(DNSResultModel).order_by(DNSResultModel.created_at.desc())
+    if domain:
+        query = query.where(DNSResultModel.domain == domain.strip())
+    res = await db.execute(query.limit(limit))
+    rows = res.scalars().all()
+    return [
+        {
+            "id": r.id,
+            "domain": r.domain,
+            "record_type": r.record_type,
+            "resolved_server": r.resolved_server,
+            "query_time_ms": r.query_time_ms,
+            "records": json.loads(r.records_json) if r.records_json else {},
+            "created_at": r.created_at.isoformat() if r.created_at else None
+        }
+        for r in rows
+    ]
+
+@router.get("/diagnostics/traceroute/history")
+async def get_traceroute_history(
+    target: Optional[str] = Query(None),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieves historical traceroute executions."""
+    query = select(TracerouteResultModel).order_by(TracerouteResultModel.created_at.desc())
+    if target:
+        query = query.where(TracerouteResultModel.target == target.strip())
+    res = await db.execute(query.limit(limit))
+    rows = res.scalars().all()
+    return [
+        {
+            "id": r.id,
+            "target": r.target,
+            "total_hops": r.total_hops,
+            "status": r.status,
+            "hops": json.loads(r.hops_json) if r.hops_json else [],
+            "error_message": r.error_message,
+            "created_at": r.created_at.isoformat() if r.created_at else None
+        }
+        for r in rows
+    ]
 
 @router.post("/diagnostics/ip-info", response_model=IPInfoResponse)
 async def ip_info_endpoint(payload: IPInfoRequest):
@@ -1665,6 +1772,7 @@ async def cleanup_historical_records(
                 SecurityFindingModel.created_at < sec_cutoff
             )
         )
+        del_tracers = await db.execute(delete(TracerouteResultModel).where(TracerouteResultModel.created_at < diag_cutoff))
         del_anomalies = await db.execute(
             delete(NetworkAnomalyModel).where(
                 NetworkAnomalyModel.status.in_(["resolved", "dismissed"]),
@@ -1684,7 +1792,7 @@ async def cleanup_historical_records(
             "message": "Historical data retention cleanup completed successfully.",
             "cutoff_timestamp": metrics_cutoff.isoformat(),
             "metrics_pruned": del_metrics.rowcount if hasattr(del_metrics, "rowcount") else 0,
-            "diagnostics_pruned": (del_pings.rowcount if hasattr(del_pings, "rowcount") else 0) + (del_dns.rowcount if hasattr(del_dns, "rowcount") else 0),
+            "diagnostics_pruned": (del_pings.rowcount if hasattr(del_pings, "rowcount") else 0) + (del_dns.rowcount if hasattr(del_dns, "rowcount") else 0) + (del_tracers.rowcount if hasattr(del_tracers, "rowcount") else 0),
             "observations_pruned": del_obs.rowcount if hasattr(del_obs, "rowcount") else 0,
             "scans_pruned": del_scans.rowcount if hasattr(del_scans, "rowcount") else 0,
             "security_records_pruned": (del_findings.rowcount if hasattr(del_findings, "rowcount") else 0) + (del_anomalies.rowcount if hasattr(del_anomalies, "rowcount") else 0),
@@ -1698,4 +1806,122 @@ async def cleanup_historical_records(
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to prune historical records: {str(e)}") from e
+
+# ==============================================================================
+# Database Backup & Restore Endpoints (Part 2.2 & Part 14.9)
+# ==============================================================================
+
+@router.post("/database/backup", response_model=DatabaseBackupResponse)
+async def backup_database():
+    """Creates an atomic online snapshot of the SQLite database using sqlite3.backup()."""
+    try:
+        result = await asyncio.to_thread(create_database_backup)
+        return DatabaseBackupResponse(
+            status="success",
+            filename=result["filename"],
+            size_bytes=result["size_bytes"],
+            created_at=result["created_at"],
+            message=f"Backup successfully generated: {result['filename']}"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database backup failed: {str(e)}")
+
+@router.get("/database/backups", response_model=List[DatabaseBackupItem])
+async def list_backups():
+    """Returns available database backup snapshots with file size and creation timestamps."""
+    try:
+        return await asyncio.to_thread(list_database_backups)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error listing backups: {str(e)}")
+
+@router.post("/database/restore")
+async def restore_database(payload: DatabaseRestoreRequest):
+    """Restores the live database from a specified backup file after verifying SQLite header and integrity."""
+    try:
+        result = await asyncio.to_thread(restore_database_backup, payload.filename)
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database restore failed: {str(e)}")
+
+# ==============================================================================
+# Alert & Notification Engine Endpoints (Part 10)
+# ==============================================================================
+
+@router.get("/alerts", response_model=List[AlertNotificationSchema])
+async def list_alerts(
+    status: Optional[str] = Query(None, description="Filter by status: active, acknowledged, resolved"),
+    severity: Optional[str] = Query(None, description="Filter by severity: critical, high, medium, low, info"),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db)
+):
+    """Lists alert notifications with optional status and severity filtering."""
+    query = select(AlertNotificationModel).order_by(AlertNotificationModel.created_at.desc())
+    if status:
+        query = query.where(AlertNotificationModel.status == status.strip().lower())
+    if severity:
+        query = query.where(AlertNotificationModel.severity == severity.strip().lower())
+    res = await db.execute(query.limit(limit))
+    rows = res.scalars().all()
+    return [
+        AlertNotificationSchema(
+            id=r.id,
+            alert_type=r.alert_type,
+            severity=r.severity,
+            title=r.title,
+            message=r.message,
+            target=r.target,
+            source=r.source,
+            status=r.status,
+            dispatched_webhook=r.dispatched_webhook,
+            dispatched_email=r.dispatched_email,
+            created_at=r.created_at,
+            acknowledged_at=r.acknowledged_at,
+            resolved_at=r.resolved_at
+        )
+        for r in rows
+    ]
+
+@router.post("/alerts/{alert_id}/acknowledge")
+async def acknowledge_alert(alert_id: int, db: AsyncSession = Depends(get_db)):
+    """Marks an alert notification as acknowledged by the operator."""
+    res = await db.execute(select(AlertNotificationModel).where(AlertNotificationModel.id == alert_id))
+    alert = res.scalars().first()
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found.")
+    alert.status = "acknowledged"
+    alert.acknowledged_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"status": "ok", "alert_id": alert_id, "state": "acknowledged"}
+
+@router.post("/alerts/{alert_id}/resolve")
+async def resolve_alert(alert_id: int, db: AsyncSession = Depends(get_db)):
+    """Marks an alert notification as resolved."""
+    res = await db.execute(select(AlertNotificationModel).where(AlertNotificationModel.id == alert_id))
+    alert = res.scalars().first()
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found.")
+    alert.status = "resolved"
+    alert.resolved_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"status": "ok", "alert_id": alert_id, "state": "resolved"}
+
+@router.get("/alerts/preferences", response_model=AlertPreferencesSchema)
+async def get_alert_preferences(db: AsyncSession = Depends(get_db)):
+    """Retrieves notification preferences for Webhook and Email dispatch."""
+    return await alert_manager.get_preferences(db)
+
+@router.post("/alerts/preferences", response_model=AlertPreferencesSchema)
+async def update_alert_preferences(payload: AlertPreferencesSchema, db: AsyncSession = Depends(get_db)):
+    """Updates and persists notification preferences in application settings."""
+    return await alert_manager.update_preferences(payload, db)
+
+@router.post("/alerts/test")
+async def test_alert_notification(db: AsyncSession = Depends(get_db)):
+    """Triggers a test alert notification to verify webhook and email delivery."""
+    return await alert_manager.send_test_alert(db)
+
 

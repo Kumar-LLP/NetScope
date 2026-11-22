@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../services/api';
-import { HealthInfo } from '../types/network';
+import { HealthInfo, DatabaseBackupItem, AlertPreferences } from '../types/network';
 import { Badge } from '../components/common/Badge';
-import { Settings, Server, Database, Shield, Sliders, CheckCircle2, Trash2 } from 'lucide-react';
+import { Settings, Server, Database, Shield, Sliders, CheckCircle2, Trash2, Download, Upload, Bell, RefreshCw, AlertTriangle } from 'lucide-react';
 
 export const SettingsPage: React.FC = () => {
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -10,13 +10,36 @@ export const SettingsPage: React.FC = () => {
   const [pruning, setPruning] = useState<boolean>(false);
   const [pruneResult, setPruneResult] = useState<string | null>(null);
 
-  useEffect(() => {
-    Promise.all([api.getHealth(), api.getSettings()])
-      .then(([h, s]) => {
+  // Backup & Restore state
+  const [backups, setBackups] = useState<DatabaseBackupItem[]>([]);
+  const [backingUp, setBackingUp] = useState<boolean>(false);
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<boolean>(false);
+
+  // Alert preferences state
+  const [alertPrefs, setAlertPrefs] = useState<AlertPreferences>({ webhook_url: '', min_severity: 'high' });
+  const [savingPrefs, setSavingPrefs] = useState<boolean>(false);
+  const [testingAlert, setTestingAlert] = useState<boolean>(false);
+  const [alertMsg, setAlertMsg] = useState<string | null>(null);
+
+  const loadData = () => {
+    Promise.all([
+      api.getHealth(),
+      api.getSettings(),
+      api.getDatabaseBackups(),
+      api.getAlertPreferences()
+    ])
+      .then(([h, s, b, p]) => {
         setHealth(h);
         setSettings(s);
+        setBackups(b);
+        setAlertPrefs(p);
       })
       .catch((e) => console.error(e));
+  };
+
+  useEffect(() => {
+    loadData();
   }, []);
 
   const handlePruneHistory = async () => {
@@ -32,6 +55,62 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const handleCreateBackup = async () => {
+    try {
+      setBackingUp(true);
+      setBackupMsg(null);
+      const res = await api.createDatabaseBackup();
+      setBackupMsg(`Backup created: ${res.filename} (${(res.size_bytes / 1024).toFixed(1)} KB)`);
+      api.getDatabaseBackups().then((b) => setBackups(b));
+    } catch (err: any) {
+      setBackupMsg(`Backup failed: ${err.message || err}`);
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handleRestoreBackup = async (filename: string) => {
+    if (!confirm(`Restore database from snapshot '${filename}'? This replaces current active database tables.`)) return;
+    try {
+      setRestoring(true);
+      setBackupMsg(null);
+      const res = await api.restoreDatabaseBackup(filename);
+      setBackupMsg(res.message || `Successfully restored from ${filename}`);
+      loadData();
+    } catch (err: any) {
+      setBackupMsg(`Restore failed: ${err.message || err}`);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleSaveAlertPrefs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setSavingPrefs(true);
+      setAlertMsg(null);
+      await api.updateAlertPreferences(alertPrefs);
+      setAlertMsg('Notification preferences saved successfully.');
+    } catch (err: any) {
+      setAlertMsg(`Failed to save preferences: ${err.message || err}`);
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
+
+  const handleTestAlert = async () => {
+    try {
+      setTestingAlert(true);
+      setAlertMsg(null);
+      const res = await api.testAlertNotification();
+      setAlertMsg(`Test completed: Webhook status '${res.webhook_result}', Email status '${res.email_result}'`);
+    } catch (err: any) {
+      setAlertMsg(`Test alert failed: ${err.message || err}`);
+    } finally {
+      setTestingAlert(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Page Header */}
@@ -42,7 +121,7 @@ export const SettingsPage: React.FC = () => {
             <Badge variant="cyan">Configuration</Badge>
           </h1>
           <p className="text-xs text-cyber-subtext mt-1">
-            Engine runtime parameters, persistence status, and security guardrail settings
+            Engine runtime parameters, persistence status, backups, and security guardrail settings
           </p>
         </div>
       </div>
@@ -63,7 +142,7 @@ export const SettingsPage: React.FC = () => {
 
             <div className="flex justify-between py-1 border-b border-cyber-border/50">
               <span className="text-cyber-subtext">NetScope Engine:</span>
-              <span className="text-cyber-cyan font-bold">v{health?.version || '1.0.0'}</span>
+              <span className="text-cyber-cyan font-bold">v{health?.version || '1.4.0'}</span>
             </div>
 
             <div className="flex justify-between py-1 border-b border-cyber-border/50">
@@ -95,13 +174,13 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             <div className="flex justify-between py-1 border-b border-cyber-border/50">
-              <span className="text-cyber-subtext">ORM Layer:</span>
-              <span className="text-cyber-text">SQLAlchemy 2.0 Async</span>
+              <span className="text-cyber-subtext">Migrations Engine:</span>
+              <span className="text-cyber-text">Alembic (Authoritative)</span>
             </div>
 
             <div className="flex justify-between py-1 border-b border-cyber-border/50">
               <span className="text-cyber-subtext">Telemetry Sampling:</span>
-              <span className="text-cyber-cyan">Every 1.5 Seconds (1Hz)</span>
+              <span className="text-cyber-cyan">Every 1.0 Second (1Hz)</span>
             </div>
 
             <div className="flex justify-between py-1">
@@ -126,6 +205,110 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
+        {/* Database Online Backup & Restore Section */}
+        <div className="bg-cyber-card border border-cyber-border rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-cyber-border pb-3">
+            <div className="flex items-center gap-2.5">
+              <Download className="w-4 h-4 text-emerald-400" />
+              <h3 className="text-sm font-semibold text-cyber-text">Database Backups & Restore</h3>
+            </div>
+            <button
+              onClick={handleCreateBackup}
+              disabled={backingUp}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{backingUp ? 'Creating...' : 'Create Backup'}</span>
+            </button>
+          </div>
+
+          {backupMsg && (
+            <p className="text-xs text-cyber-cyan font-mono bg-slate-900/50 p-2 rounded border border-cyber-border">
+              {backupMsg}
+            </p>
+          )}
+
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold text-cyber-subtext">Available Snapshots ({backups.length})</h4>
+            {backups.length === 0 ? (
+              <p className="text-xs text-cyber-subtext/60 italic">No previous backups found. Click Create Backup above.</p>
+            ) : (
+              <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                {backups.map((b) => (
+                  <div key={b.filename} className="flex items-center justify-between p-2 rounded bg-cyber-surface border border-cyber-border text-xs font-mono">
+                    <div>
+                      <span className="text-cyber-text font-medium">{b.filename}</span>
+                      <span className="text-cyber-subtext ml-2">({(b.size_bytes / 1024).toFixed(1)} KB)</span>
+                    </div>
+                    <button
+                      onClick={() => handleRestoreBackup(b.filename)}
+                      disabled={restoring}
+                      className="px-2 py-0.5 rounded bg-amber-950/40 border border-amber-800 text-amber-300 hover:bg-amber-900/60 transition-colors text-[11px]"
+                    >
+                      {restoring ? 'Restoring...' : 'Restore'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Alert & Notification Dispatch Preferences */}
+        <div className="bg-cyber-card border border-cyber-border rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-cyber-border pb-3">
+            <div className="flex items-center gap-2.5">
+              <Bell className="w-4 h-4 text-cyber-cyan" />
+              <h3 className="text-sm font-semibold text-cyber-text">Alert Notification Dispatch</h3>
+            </div>
+            <button
+              onClick={handleTestAlert}
+              disabled={testingAlert}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-cyber-surface border border-cyber-border hover:border-cyber-cyan text-xs text-cyber-text transition-colors"
+            >
+              <span>{testingAlert ? 'Testing...' : 'Test Notification'}</span>
+            </button>
+          </div>
+
+          <form onSubmit={handleSaveAlertPrefs} className="space-y-3 text-xs">
+            <div>
+              <label className="block text-cyber-subtext mb-1">Webhook URL (HTTP POST)</label>
+              <input
+                type="url"
+                value={alertPrefs.webhook_url || ''}
+                onChange={(e) => setAlertPrefs({ ...alertPrefs, webhook_url: e.target.value })}
+                placeholder="https://hooks.slack.com/services/... or Discord / Custom URL"
+                className="w-full px-3 py-1.5 rounded-lg bg-cyber-surface border border-cyber-border text-cyber-text focus:outline-none focus:border-cyber-cyan font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-cyber-subtext mb-1">Minimum Alert Severity</label>
+              <select
+                value={alertPrefs.min_severity || 'high'}
+                onChange={(e) => setAlertPrefs({ ...alertPrefs, min_severity: e.target.value })}
+                className="w-full px-3 py-1.5 rounded-lg bg-cyber-surface border border-cyber-border text-cyber-text focus:outline-none focus:border-cyber-cyan font-mono"
+              >
+                <option value="critical">Critical Only</option>
+                <option value="high">High & Critical</option>
+                <option value="medium">Medium, High & Critical</option>
+                <option value="low">All Severities (Low+)</option>
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="submit"
+                disabled={savingPrefs}
+                className="px-3 py-1.5 rounded-lg bg-cyber-cyan/20 border border-cyber-cyan/50 hover:bg-cyber-cyan/30 text-cyber-cyan font-medium transition-colors"
+              >
+                {savingPrefs ? 'Saving...' : 'Save Preferences'}
+              </button>
+              {alertMsg && <span className="text-[11px] text-emerald-400 font-mono">{alertMsg}</span>}
+            </div>
+          </form>
+        </div>
+
         {/* Security Policies Card */}
         <div className="bg-cyber-card border border-cyber-border rounded-xl p-5 space-y-4 md:col-span-2">
           <div className="flex items-center gap-2.5 border-b border-cyber-border pb-3">
@@ -144,7 +327,7 @@ export const SettingsPage: React.FC = () => {
             <div className="p-3 rounded-lg bg-cyber-surface border border-cyber-border">
               <h4 className="font-semibold text-cyber-text mb-1">Target Authorization</h4>
               <p className="text-cyber-subtext text-[11px] leading-relaxed">
-                Port diagnostics enforce explicit confirmation before scanning. Concurrency is limited to 50 sockets to avoid local router overload.
+                Port diagnostics enforce explicit confirmation before scanning. Concurrency is limited to 30 sockets to avoid local router overload.
               </p>
             </div>
 

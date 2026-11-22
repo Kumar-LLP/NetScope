@@ -256,6 +256,63 @@ Exports security findings as CSV or JSON.
 ### `GET /api/reports/history/export?format=csv`
 Exports historical telemetry metrics as CSV or JSON.
 
+### `POST /api/database/backup`
+Creates an atomic online snapshot of the SQLite database using `sqlite3.backup()` without locking active transactions:
+```json
+{
+  "status": "success",
+  "filename": "netscope_backup_20261122_195500.db",
+  "size_bytes": 147456,
+  "created_at": "2026-11-22T19:55:00.000000Z",
+  "message": "Backup successfully generated: netscope_backup_20261122_195500.db"
+}
+```
+
+### `GET /api/database/backups`
+Returns list of available database backup files with size and creation timestamps.
+
+### `POST /api/database/restore`
+Restores database from an existing validated backup snapshot after verifying SQLite header format and running `PRAGMA integrity_check`:
+- **Request**: `{ "filename": "netscope_backup_20261122_195500.db" }`
+- **Security**: Rejects path traversal attempts (`..`, `/`, `\`).
+
+---
+
+## 🚨 Alerts & Notifications Engine
+
+### `GET /api/alerts?status=active&severity=high`
+Lists operational and security alerts with optional status and severity filtering.
+
+### `POST /api/alerts/{id}/acknowledge`
+Marks an alert as acknowledged by the operator.
+
+### `POST /api/alerts/{id}/resolve`
+Marks an alert as resolved.
+
+### `GET /api/alerts/preferences`
+Retrieves configured notification preferences for Webhook and SMTP email dispatch.
+
+### `POST /api/alerts/preferences`
+Updates notification preferences (Webhook URL, minimum severity threshold, SMTP host/port).
+
+### `POST /api/alerts/test`
+Dispatches a test notification to verify Webhook and Email delivery channels.
+
+---
+
+## 🧰 Diagnostics History
+
+### `GET /api/diagnostics/ping/history?target=1.1.1.1`
+Returns historical ICMP ping test executions with target, latency, packet loss, and timestamps.
+
+### `GET /api/diagnostics/dns/history?domain=example.com`
+Returns historical DNS resolutions with resolved server, query time, and record values.
+
+### `GET /api/diagnostics/traceroute/history?target=1.1.1.1`
+Returns historical hop-by-hop traceroute execution records.
+
+---
+
 ### `POST /api/history/cleanup`
 Granular data retention policy enforcer supporting tiered retention periods:
 ```
