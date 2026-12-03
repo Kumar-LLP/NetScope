@@ -6,18 +6,18 @@ This document describes technical constraints, architectural trade-offs, and dri
 
 ## 1. Packet Capture Drivers & Zero-Admin Mode
 
-### Windows 11 Npcap Driver Dependency
-- Opt-in packet header capture utilizes Scapy.
-- On Windows, raw L2/L3 packet sniffing requires **Npcap** installed in **WinPcap API-compatible mode** (`wpcap.dll`).
-- In standard user environments without Npcap installed, NetScope automatically and honestly reports driver absence via `/api/packets/status` with `supported: false` and explanatory notes.
-- The platform degrades gracefully to zero-admin mode, continuing to provide real-time socket diagnostics, `psutil` throughput monitoring, ICMP latency tracking, and subnet discovery without crashing or hanging.
+### Windows 11 Npcap Driver Dependency & Raw Socket Fallback
+- Live L2/L3 packet sniffing utilizes **Scapy** primarily, with a genuine OS **raw IP socket fallback** (`SIO_RCVALL` / `SOCK_RAW`) when elevated without Npcap.
+- On Windows, full Layer-2 Ethernet sniffing requires **Npcap** installed in **WinPcap API-compatible mode** (`wpcap.dll`).
+- In standard user environments without Npcap or Administrator privileges, NetScope logs an actionable startup warning, exposes capability status via `/api/health` (`packet_capture_capable`, `packet_capture_mode`, `packet_capture_privilege_status`) and `/api/packets/status`, and degrades gracefully without crashing.
+- **Offline `.pcap` Inspection Works Zero-Admin**: Users can upload `.pcap`/`.pcapng`/`.cap` files in the Traffic Analytics dashboard (`POST /api/packets/upload-pcap`) or inspect them with `cli_sniffer.py --read-pcap <file.pcap>` with zero elevated privileges required.
 
 ### Linux Raw Socket Privileges
-- On Linux, capturing raw packet headers requires the `CAP_NET_RAW` capability or root execution:
+- On Linux, live packet sniffing requires either `sudo` / root execution or `CAP_NET_RAW` capability on the Python interpreter:
   ```bash
   sudo setcap cap_net_raw,cap_net_admin=eip $(which python3)
   ```
-- If permissions are absent, NetScope operates in zero-privilege diagnostic mode.
+- Without these privileges, live sniffing returns an explicit warning while offline `.pcap` analysis and all socket/psutil/diagnostic features continue working normally.
 
 ---
 

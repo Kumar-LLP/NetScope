@@ -1,9 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useTelemetry } from '../hooks/useTelemetry';
 import { api } from '../services/api';
-import { NetworkInterface, PacketCaptureStatus, PacketCaptureSession } from '../types/network';
+import {
+  NetworkInterface,
+  PacketCaptureStatus,
+  PacketCaptureSession,
+  PacketHeaderRecord
+} from '../types/network';
 import { StatCard } from '../components/common/StatCard';
 import { Badge } from '../components/common/Badge';
+import { PacketDetailDrawer } from '../components/common/PacketDetailDrawer';
 import {
   BarChart3,
   ArrowDown,
@@ -13,6 +19,8 @@ import {
   Radio,
   RefreshCw,
   Download,
+  Upload,
+  Search,
   Wifi,
   Server,
   Zap,
@@ -44,6 +52,20 @@ export const TrafficAnalyticsPage: React.FC = () => {
   const [packetStatus, setPacketStatus] = useState<PacketCaptureStatus | null>(null);
   const [sessions, setSessions] = useState<PacketCaptureSession[]>([]);
   const [captureLoading, setCaptureLoading] = useState<boolean>(false);
+  const [maxPackets, setMaxPackets] = useState<number>(500);
+  const [protocolFilter, setProtocolFilter] = useState<string>('ALL');
+  const [bpfFilter, setBpfFilter] = useState<string>('');
+  const [windowSeconds, setWindowSeconds] = useState<number | null>(null);
+
+  // Packet Inspector state (live WebSocket feed + client filters + drawer)
+  const [streamPackets, setStreamPackets] = useState<PacketHeaderRecord[]>([]);
+  const [selectedPacket, setSelectedPacket] = useState<PacketHeaderRecord | null>(null);
+  const [rowProtoFilter, setRowProtoFilter] = useState<string>('ALL');
+  const [rowIpFilter, setRowIpFilter] = useState<string>('');
+  const [rowPortFilter, setRowPortFilter] = useState<string>('');
+  const [rowKeywordFilter, setRowKeywordFilter] = useState<string>('');
+  const pcapInputRef = useRef<HTMLInputElement | null>(null);
+  const packetWsRef = useRef<WebSocket | null>(null);
 
   const downloadBlob = (blob: Blob, filename: string) => {
     const url = window.URL.createObjectURL(blob);
@@ -81,10 +103,16 @@ export const TrafficAnalyticsPage: React.FC = () => {
     }
   };
 
-  const fetchPacketStatus = async () => {
+  const fetchPacketStatus = async (customWindow?: number | null) => {
     try {
-      const status = await api.getPacketCaptureStatus();
+      const effectiveWindow = customWindow !== undefined ? customWindow : windowSeconds;
+      const status = await api.getPacketCaptureStatus(effectiveWindow);
       setPacketStatus(status);
+      if (status.recent_packets && status.recent_packets.length > 0) {
+        setStreamPackets(status.recent_packets);
+      } else if (status.total_captured === 0) {
+        setStreamPackets([]);
+      }
       await fetchSessions();
     } catch (e) {
       // ignore
@@ -94,23 +122,69 @@ export const TrafficAnalyticsPage: React.FC = () => {
   useEffect(() => {
     fetchPacketStatus();
     fetchSessions();
-  }, []);
+  }, [windowSeconds]);
 
   const isCapturing = Boolean(packetStatus?.is_capturing || packetStatus?.is_running);
 
+  // Connect /ws/packets for rate-limited live packet streaming while capturing
   useEffect(() => {
-    let interval: any;
-    if (isCapturing) {
-      interval = setInterval(fetchPacketStatus, 1000);
+    if (!isCapturing) {
+      if (packetWsRef.current) {
+        try {
+          packetWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        packetWsRef.current = null;
+      }
+      return;
     }
-    return () => clearInterval(interval);
-  }, [isCapturing]);
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/packets`;
+    const ws = new WebSocket(wsUrl);
+    packetWsRef.current = ws;
+
+    ws.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (payload.type === 'packet_snapshot' && Array.isArray(payload.packets)) {
+          setStreamPackets(payload.packets);
+        } else if (payload.type === 'packet_frame' && payload.packet) {
+          setStreamPackets((prev) => [payload.packet, ...prev].slice(0, 200));
+        }
+      } catch {
+        // ignore parse errors
+      }
+    };
+
+    const pollInterval = setInterval(() => fetchPacketStatus(), 1500);
+
+    return () => {
+      clearInterval(pollInterval);
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      packetWsRef.current = null;
+    };
+  }, [isCapturing, windowSeconds]);
 
   const handleStartCapture = async () => {
     try {
       setCaptureLoading(true);
-      await api.startPacketCapture(500);
-      await fetchPacketStatus();
+      const status = await api.startPacketCapture(
+        maxPackets,
+        selectedInterface || undefined,
+        protocolFilter,
+        bpfFilter || undefined
+      );
+      setPacketStatus(status);
+      if (status.recent_packets) {
+        setStreamPackets(status.recent_packets);
+      }
+      await fetchSessions();
     } catch (err: any) {
       alert(`Capture failed: ${err.message || err}`);
     } finally {
@@ -130,6 +204,66 @@ export const TrafficAnalyticsPage: React.FC = () => {
       setCaptureLoading(false);
     }
   };
+
+  const handleExportPcap = async () => {
+    try {
+      const blob = await api.exportPcap();
+      downloadBlob(blob, `netscope_capture_${Date.now()}.pcap`);
+    } catch (err: any) {
+      alert(`PCAP Export failed: ${err.message || err}`);
+    }
+  };
+
+  const handleUploadPcap = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setCaptureLoading(true);
+      const status = await api.uploadPcap(file);
+      setPacketStatus(status);
+      setStreamPackets(status.recent_packets || []);
+    } catch (err: any) {
+      alert(`PCAP Inspection failed: ${err.message || err}`);
+    } finally {
+      setCaptureLoading(false);
+      e.target.value = '';
+    }
+  };
+
+  const inspectorPackets = useMemo(() => {
+    const sourceList = streamPackets.length > 0 ? streamPackets : (packetStatus?.recent_packets || []);
+    return sourceList.filter((pkt) => {
+      if (rowProtoFilter !== 'ALL' && !pkt.protocol.toUpperCase().includes(rowProtoFilter.toUpperCase())) {
+        return false;
+      }
+      if (rowIpFilter.trim()) {
+        const q = rowIpFilter.trim().toLowerCase();
+        if (!pkt.src_ip.toLowerCase().includes(q) && !pkt.dst_ip.toLowerCase().includes(q)) {
+          return false;
+        }
+      }
+      if (rowPortFilter.trim()) {
+        const pStr = rowPortFilter.trim();
+        if (String(pkt.src_port ?? '') !== pStr && String(pkt.dst_port ?? '') !== pStr) {
+          return false;
+        }
+      }
+      if (rowKeywordFilter.trim()) {
+        const kw = rowKeywordFilter.trim().toLowerCase();
+        const hay = [
+          pkt.summary,
+          pkt.payload_ascii || '',
+          pkt.tls_sni || '',
+          pkt.http_info || '',
+          pkt.dns_qname || ''
+        ].join(' ').toLowerCase();
+        if (!hay.includes(kw)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [streamPackets, packetStatus?.recent_packets, rowProtoFilter, rowIpFilter, rowPortFilter, rowKeywordFilter]);
 
   useEffect(() => {
     fetchInterfaces();
@@ -359,7 +493,60 @@ export const TrafficAnalyticsPage: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={bpfFilter}
+              onChange={(e) => setBpfFilter(e.target.value)}
+              disabled={isCapturing}
+              placeholder="BPF Filter (e.g. tcp port 80)"
+              aria-label="BPF Filter"
+              className="bg-cyber-surface border border-cyber-border rounded-lg px-2.5 py-1.5 text-xs font-mono text-cyber-text placeholder:text-slate-600 focus:outline-none focus:border-cyber-cyan disabled:opacity-50 w-44"
+            />
+
+            <select
+              value={protocolFilter}
+              onChange={(e) => setProtocolFilter(e.target.value)}
+              disabled={isCapturing || Boolean(bpfFilter.trim())}
+              aria-label="Protocol Filter"
+              className="bg-cyber-surface border border-cyber-border rounded-lg px-2 py-1.5 text-xs font-mono text-cyber-text focus:outline-none focus:border-cyber-cyan disabled:opacity-50"
+            >
+              <option value="ALL">All Protocols</option>
+              <option value="TCP">TCP Only</option>
+              <option value="UDP">UDP Only</option>
+              <option value="ICMP">ICMP Only</option>
+              <option value="DNS">DNS Only</option>
+              <option value="ARP">ARP Only</option>
+              <option value="HTTP">HTTP</option>
+              <option value="HTTPS">HTTPS</option>
+            </select>
+
+            <select
+              value={maxPackets}
+              onChange={(e) => setMaxPackets(Number(e.target.value))}
+              disabled={isCapturing}
+              aria-label="Max Packets"
+              className="bg-cyber-surface border border-cyber-border rounded-lg px-2 py-1.5 text-xs font-mono text-cyber-text focus:outline-none focus:border-cyber-cyan disabled:opacity-50"
+            >
+              <option value={100}>100 Pkts</option>
+              <option value={500}>500 Pkts</option>
+              <option value={1000}>1000 Pkts</option>
+              <option value={2000}>2000 Pkts</option>
+            </select>
+
+            <select
+              value={windowSeconds ?? ''}
+              onChange={(e) => setWindowSeconds(e.target.value ? Number(e.target.value) : null)}
+              aria-label="Time Window Filter"
+              className="bg-cyber-surface border border-cyber-border rounded-lg px-2 py-1.5 text-xs font-mono text-cyber-text focus:outline-none focus:border-cyber-cyan"
+            >
+              <option value="">All Session</option>
+              <option value={10}>Last 10s</option>
+              <option value={30}>Last 30s</option>
+              <option value={60}>Last 60s</option>
+              <option value={300}>Last 5m</option>
+            </select>
+
             {!isCapturing ? (
               <button
                 onClick={handleStartCapture}
@@ -367,20 +554,48 @@ export const TrafficAnalyticsPage: React.FC = () => {
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyber-cyan text-black font-semibold text-xs hover:bg-cyber-cyan/90 transition-colors disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>Start Capture (500 Pkts)</span>
+                <span>Start Capture ({maxPackets} Pkts)</span>
               </button>
             ) : (
               <button
                 onClick={handleStopCapture}
-                disabled={captureLoading}
+                disabled={captureLoading || Boolean(packetStatus?.stop_pending)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold text-xs hover:bg-rose-500 transition-colors disabled:opacity-50"
               >
                 <Square className="w-3.5 h-3.5" />
-                <span>Stop Capture</span>
+                <span>{packetStatus?.stop_pending ? 'Stopping...' : 'Stop Capture'}</span>
               </button>
             )}
+
             <button
-              onClick={fetchPacketStatus}
+              onClick={handleExportPcap}
+              disabled={!packetStatus?.has_pcap_data}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyber-surface border border-cyber-border hover:border-emerald-500 text-xs font-medium text-emerald-400 transition-colors disabled:opacity-40"
+              title="Export captured packets as .pcap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export .PCAP</span>
+            </button>
+
+            <input
+              ref={pcapInputRef}
+              type="file"
+              accept=".pcap,.pcapng,.cap"
+              onChange={handleUploadPcap}
+              className="hidden"
+            />
+            <button
+              onClick={() => pcapInputRef.current?.click()}
+              disabled={isCapturing || captureLoading}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyber-surface border border-cyber-border hover:border-cyber-cyan text-xs font-medium text-cyber-text transition-colors disabled:opacity-40"
+              title="Upload and inspect an offline .pcap/.pcapng capture file"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Inspect .PCAP</span>
+            </button>
+
+            <button
+              onClick={() => fetchPacketStatus()}
               className="p-1.5 rounded-lg bg-cyber-surface border border-cyber-border hover:text-cyber-cyan text-cyber-subtext text-xs"
               title="Refresh capture state"
             >
@@ -417,10 +632,14 @@ export const TrafficAnalyticsPage: React.FC = () => {
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           {['TCP', 'UDP', 'ICMP', 'DNS', 'OTHER'].map((proto) => {
             const count =
-              (packetStatus?.stats as any)?.[`${proto.toLowerCase()}_packets`] ??
-              packetStatus?.protocol_distribution?.[proto] ??
-              0;
-            const total = packetStatus?.stats?.total_packets ?? packetStatus?.total_captured ?? 0;
+              windowSeconds && packetStatus?.protocol_distribution
+                ? packetStatus.protocol_distribution[proto] ?? 0
+                : (packetStatus?.stats as Record<string, any> | undefined)?.[`${proto.toLowerCase()}_packets`] ??
+                  packetStatus?.protocol_distribution?.[proto] ??
+                  0;
+            const total = windowSeconds
+              ? (packetStatus?.total_captured ?? 0)
+              : (packetStatus?.stats?.total_packets ?? packetStatus?.total_captured ?? 0);
             const pct = total > 0 ? ((count / total) * 100).toFixed(1) : '0';
             return (
               <div key={proto} className="bg-cyber-surface border border-cyber-border/70 rounded-lg p-3 text-center">
@@ -432,42 +651,187 @@ export const TrafficAnalyticsPage: React.FC = () => {
           })}
         </div>
 
+        {/* Protocol Sub-Statistics (Headers & Metadata Only) */}
+        {packetStatus?.stats && packetStatus.stats.total_packets > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
+            <div className="bg-cyber-surface/70 border border-cyber-border/60 rounded-lg p-3 space-y-1">
+              <div className="text-[10px] uppercase text-cyber-cyan font-bold">TCP Header Flags</div>
+              <div className="text-cyber-subtext">
+                SYN: <strong className="text-cyber-text">{packetStatus.stats.tcp_stats?.syn_count ?? 0}</strong> •
+                ACK: <strong className="text-cyber-text">{packetStatus.stats.tcp_stats?.ack_count ?? 0}</strong> •
+                FIN: <strong className="text-cyber-text">{packetStatus.stats.tcp_stats?.fin_count ?? 0}</strong> •
+                RST: <strong className="text-cyber-text">{packetStatus.stats.tcp_stats?.rst_count ?? 0}</strong>
+              </div>
+            </div>
+            <div className="bg-cyber-surface/70 border border-cyber-border/60 rounded-lg p-3 space-y-1">
+              <div className="text-[10px] uppercase text-emerald-400 font-bold">ICMP & ARP Activity</div>
+              <div className="text-cyber-subtext">
+                Echo Req: <strong className="text-cyber-text">{packetStatus.stats.icmp_stats?.echo_request_count ?? 0}</strong> •
+                Reply: <strong className="text-cyber-text">{packetStatus.stats.icmp_stats?.echo_reply_count ?? 0}</strong> •
+                ARP: <strong className="text-cyber-text">{packetStatus.stats.arp_packets ?? 0}</strong>
+              </div>
+            </div>
+            <div className="bg-cyber-surface/70 border border-cyber-border/60 rounded-lg p-3 space-y-1">
+              <div className="text-[10px] uppercase text-purple-400 font-bold">DNS Metadata</div>
+              <div className="text-cyber-subtext">
+                Queries: <strong className="text-cyber-text">{packetStatus.stats.dns_stats?.queries ?? 0}</strong> •
+                Responses: <strong className="text-cyber-text">{packetStatus.stats.dns_stats?.responses ?? 0}</strong>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Capture Telemetry Footer */}
         {packetStatus?.stats && (
-          <div className="flex items-center justify-between text-xs font-mono text-cyber-subtext pt-2 border-t border-cyber-border/40">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-cyber-subtext pt-2 border-t border-cyber-border/40">
             <span>Total Captured: <strong className="text-cyber-text">{packetStatus.stats.total_packets}</strong> packets</span>
+            <span>Rate: <strong className="text-cyber-text">{(packetStatus.stats.packets_per_sec ?? 0).toFixed(1)} pkt/s</strong></span>
             <span>Bytes: <strong className="text-cyber-text">{(packetStatus.stats.total_bytes / 1024).toFixed(1)} KB</strong></span>
             <span>Duration: <strong className="text-cyber-cyan">{packetStatus.stats.duration_seconds.toFixed(1)}s</strong></span>
           </div>
         )}
 
-        {/* Recent Packets Stream (if available) */}
-        {packetStatus?.recent_packets && packetStatus.recent_packets.length > 0 && (
+        {/* Top Conversations Summary */}
+        {packetStatus?.top_conversations && packetStatus.top_conversations.length > 0 && (
           <div className="space-y-2 mt-4">
-            <div className="text-[11px] font-mono text-cyber-subtext uppercase tracking-wider flex items-center justify-between">
-              <span>Recent Packets (Headers Only)</span>
-              <span>Total Captured: {packetStatus.total_captured}</span>
+            <div className="text-[11px] font-mono text-cyber-subtext uppercase tracking-wider">
+              Top Network Conversations (Header Flow Summary)
             </div>
-            <div className="max-h-56 overflow-y-auto space-y-1 font-mono text-[11px] border border-cyber-border rounded-lg p-2 bg-black/40">
-              {packetStatus.recent_packets.slice(0, 20).map((pkt, idx) => (
-                <div key={idx} className="flex items-center justify-between py-1 px-2 rounded hover:bg-cyber-surface/60 border-b border-cyber-border/30 last:border-b-0">
-                  <div className="flex items-center gap-2">
-                    <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-cyan-950 text-cyan-400 border border-cyan-800/40">
-                      {pkt.protocol}
-                    </span>
-                    <span className="text-cyber-text">{pkt.src_ip}{pkt.src_port ? `:${pkt.src_port}` : ''}</span>
-                    <span className="text-cyber-subtext">→</span>
-                    <span className="text-cyber-cyan">{pkt.dst_ip}{pkt.dst_port ? `:${pkt.dst_port}` : ''}</span>
-                  </div>
-                  <div className="flex items-center gap-3 text-slate-500 text-[10px]">
-                    <span>{pkt.length} B</span>
-                    <span>{new Date(pkt.timestamp).toLocaleTimeString()}</span>
-                  </div>
-                </div>
-              ))}
+            <div className="overflow-x-auto border border-cyber-border rounded-lg">
+              <table className="w-full text-left text-xs font-mono">
+                <thead className="bg-slate-900/70 text-cyber-subtext uppercase text-[10px] border-b border-cyber-border">
+                  <tr>
+                    <th className="py-2 px-3">Protocol</th>
+                    <th className="py-2 px-3">Source</th>
+                    <th className="py-2 px-3">Destination</th>
+                    <th className="py-2 px-3">Packets</th>
+                    <th className="py-2 px-3">Bytes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-cyber-border/40">
+                  {packetStatus.top_conversations.slice(0, 8).map((c, idx) => (
+                    <tr key={idx} className="hover:bg-cyber-surface/60">
+                      <td className="py-1.5 px-3 text-cyber-cyan font-bold">{c.protocol}</td>
+                      <td className="py-1.5 px-3 text-cyber-text">{c.src}</td>
+                      <td className="py-1.5 px-3 text-cyber-text">{c.dst}</td>
+                      <td className="py-1.5 px-3 font-bold">{c.packets}</td>
+                      <td className="py-1.5 px-3 text-cyber-subtext">{c.bytes} B</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
+
+        {/* Filterable Live Packet Inspector Table */}
+        <div className="space-y-3 mt-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+            <div className="text-[11px] font-mono text-cyber-subtext uppercase tracking-wider flex items-center gap-2">
+              <span>Live & Offline Packet Inspector ({inspectorPackets.length} matching frames)</span>
+              {packetStatus?.capture_backend && packetStatus.capture_backend !== 'none' && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 text-[10px]">
+                  {packetStatus.capture_backend.toUpperCase()}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+              <select
+                value={rowProtoFilter}
+                onChange={(e) => setRowProtoFilter(e.target.value)}
+                aria-label="Filter table by protocol"
+                className="bg-cyber-surface border border-cyber-border rounded px-2 py-1 text-xs text-cyber-text focus:outline-none focus:border-cyber-cyan"
+              >
+                <option value="ALL">All Protos</option>
+                <option value="TCP">TCP</option>
+                <option value="UDP">UDP</option>
+                <option value="HTTP">HTTP</option>
+                <option value="TLS">TLS/HTTPS</option>
+                <option value="DNS">DNS</option>
+                <option value="ICMP">ICMP</option>
+                <option value="ARP">ARP</option>
+              </select>
+              <input
+                type="text"
+                value={rowIpFilter}
+                onChange={(e) => setRowIpFilter(e.target.value)}
+                placeholder="Filter IP (Src/Dst)"
+                className="bg-cyber-surface border border-cyber-border rounded px-2 py-1 text-xs text-cyber-text placeholder:text-slate-600 focus:outline-none focus:border-cyber-cyan w-32"
+              />
+              <input
+                type="text"
+                value={rowPortFilter}
+                onChange={(e) => setRowPortFilter(e.target.value)}
+                placeholder="Port"
+                className="bg-cyber-surface border border-cyber-border rounded px-2 py-1 text-xs text-cyber-text placeholder:text-slate-600 focus:outline-none focus:border-cyber-cyan w-20"
+              />
+              <div className="relative">
+                <Search className="w-3 h-3 text-cyber-subtext absolute left-2 top-2" />
+                <input
+                  type="text"
+                  value={rowKeywordFilter}
+                  onChange={(e) => setRowKeywordFilter(e.target.value)}
+                  placeholder="Payload / SNI / Keyword"
+                  className="bg-cyber-surface border border-cyber-border rounded pl-6 pr-2 py-1 text-xs text-cyber-text placeholder:text-slate-600 focus:outline-none focus:border-cyber-cyan w-44"
+                />
+              </div>
+            </div>
+          </div>
+
+          {inspectorPackets.length === 0 ? (
+            <div className="text-center py-6 text-xs font-mono text-cyber-subtext bg-black/30 rounded-lg border border-cyber-border/40">
+              No packet frames captured or matching filters yet. Start a live capture or click "Inspect .PCAP" to analyze a capture file offline.
+            </div>
+          ) : (
+            <div className="max-h-72 overflow-y-auto border border-cyber-border rounded-lg bg-black/40">
+              <table className="w-full text-left text-[11px] font-mono">
+                <thead className="bg-slate-900/90 text-cyber-subtext uppercase text-[10px] sticky top-0 border-b border-cyber-border">
+                  <tr>
+                    <th className="py-2 px-2.5">#</th>
+                    <th className="py-2 px-2.5">Time</th>
+                    <th className="py-2 px-2.5">Protocol</th>
+                    <th className="py-2 px-2.5">Source</th>
+                    <th className="py-2 px-2.5">Destination</th>
+                    <th className="py-2 px-2.5">Flags</th>
+                    <th className="py-2 px-2.5">Len</th>
+                    <th className="py-2 px-2.5">Info / Layer 7</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-cyber-border/30">
+                  {inspectorPackets.slice(0, 100).map((pkt, idx) => (
+                    <tr
+                      key={`${pkt.id ?? idx}-${pkt.timestamp}`}
+                      onClick={() => setSelectedPacket(pkt)}
+                      className="hover:bg-cyan-950/30 cursor-pointer transition-colors"
+                    >
+                      <td className="py-1.5 px-2.5 text-slate-500">{pkt.id ?? idx + 1}</td>
+                      <td className="py-1.5 px-2.5 text-slate-400 whitespace-nowrap">
+                        {new Date(pkt.timestamp).toLocaleTimeString()}
+                      </td>
+                      <td className="py-1.5 px-2.5">
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-950 text-cyan-400 border border-cyan-800/40">
+                          {pkt.protocol}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2.5 text-cyber-text whitespace-nowrap">
+                        {pkt.src_ip}{pkt.src_port ? `:${pkt.src_port}` : ''}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-cyber-cyan whitespace-nowrap">
+                        {pkt.dst_ip}{pkt.dst_port ? `:${pkt.dst_port}` : ''}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-amber-300">{pkt.tcp_flags || '-'}</td>
+                      <td className="py-1.5 px-2.5 text-slate-300">{pkt.length} B</td>
+                      <td className="py-1.5 px-2.5 text-slate-400 truncate max-w-[260px]" title={pkt.summary}>
+                        {pkt.tls_sni ? `SNI: ${pkt.tls_sni}` : (pkt.http_info || pkt.dns_qname || pkt.summary)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
 
         {/* Historical Capture Sessions Table */}
         <div className="mt-6 pt-4 border-t border-cyber-border space-y-3">
@@ -513,8 +877,10 @@ export const TrafficAnalyticsPage: React.FC = () => {
                         <span className={`text-[10px] px-2 py-0.5 rounded ${
                           s.status === 'completed'
                             ? 'bg-emerald-950/40 text-emerald-400 border border-emerald-800/40'
-                            : s.status === 'capturing'
+                            : s.status === 'running' || s.status === 'capturing' || s.status === 'stopping'
                             ? 'bg-cyan-950/40 text-cyan-400 border border-cyan-800/40 animate-pulse'
+                            : s.status === 'stopped' || s.status === 'interrupted'
+                            ? 'bg-amber-950/40 text-amber-400 border border-amber-800/40'
                             : 'bg-rose-950/40 text-rose-400 border border-rose-800/40'
                         }`}>
                           {s.status.toUpperCase()}
@@ -536,6 +902,12 @@ export const TrafficAnalyticsPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Layered Packet Inspection Drawer */}
+      <PacketDetailDrawer
+        packet={selectedPacket}
+        onClose={() => setSelectedPacket(null)}
+      />
     </div>
   );
 };

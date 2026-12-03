@@ -17,13 +17,16 @@ from app.schemas.network import (
 SUPPORTED_DNS_TYPES = {"A", "AAAA", "MX", "NS", "CNAME", "TXT", "SOA", "PTR", "ALL"}
 
 def sanitize_target(target: str) -> str:
-    """Validates target input preventing shell metacharacters and control characters."""
+    """Validates target input preventing shell metacharacters, quotes, brackets, and control characters."""
     clean = target.strip()
     if not clean:
         raise ValueError("Target host cannot be empty.")
+    if len(clean) > 255:
+        raise ValueError("Target host exceeds maximum allowed length (255 characters).")
     if clean.startswith("-") or clean.startswith("/"):
         raise ValueError("Invalid target format: flags and switches are not permitted.")
-    if any(c in clean for c in [";", "&", "|", "`", "$", " ", "\n", "\r", "<", ">", "\t"]):
+    forbidden_chars = [";", "&", "|", "`", "$", " ", "\n", "\r", "<", ">", "\t", "\\", "'", '"', "(", ")", "{", "}", "[", "]"]
+    if any(c in clean for c in forbidden_chars):
         raise ValueError("Target contains illegal shell or control characters.")
     return clean
 

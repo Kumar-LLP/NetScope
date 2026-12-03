@@ -224,6 +224,43 @@ class NetworkIntelligenceEngine:
                 })
 
         # -------------------------------------------------------------
+        # EVIDENCE DOMAIN 5: Packet Capture & Protocol Header Telemetry
+        # -------------------------------------------------------------
+        try:
+            from app.network.packet_analysis import packet_analyzer
+            pkt_status = packet_analyzer.get_status(window_seconds=300)
+            p_stats = pkt_status.stats
+            if p_stats.total_packets >= 25:
+                syn_count = p_stats.tcp_stats.syn_count
+                ack_count = p_stats.tcp_stats.ack_count
+                if syn_count >= 20 and ack_count > 0 and (syn_count / ack_count) >= 3.0:
+                    events_to_record.append({
+                        "event_id": f"NETINT-PKT-SYN-{pkt_status.session_id or 'live'}",
+                        "category": "traffic",
+                        "severity": "medium",
+                        "confidence": "moderate",
+                        "timestamp": now,
+                        "affected_device_ip": None,
+                        "affected_device_mac": None,
+                        "evidence_references": json.dumps({
+                            "session_id": pkt_status.session_id,
+                            "tcp_syn_count": syn_count,
+                            "tcp_ack_count": ack_count,
+                            "total_packets": p_stats.total_packets,
+                        }),
+                        "explanation": (
+                            f"Observed elevated TCP SYN-to-ACK ratio ({syn_count} SYN vs {ack_count} ACK packets) "
+                            "in captured packet headers. This may indicate rapid outbound connection retries, an active local port sweep, "
+                            "or unresponsive service endpoints."
+                        ),
+                        "recommended_action": (
+                            "Inspect top active conversations in Traffic Analytics to verify whether a local application or host is probing unreachable ports."
+                        )
+                    })
+        except Exception:
+            pass
+
+        # -------------------------------------------------------------
         # PERSIST EVENTS TO DATABASE (Deduplicated on event_id)
         # -------------------------------------------------------------
         saved_events: List[IntelligenceEventModel] = []

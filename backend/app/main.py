@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,6 +9,8 @@ from app.core.config import settings
 from app.core.database import init_db
 from app.api.endpoints import router as api_router
 from app.monitoring.traffic import traffic_monitor
+
+logger = logging.getLogger("netscope.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -63,11 +66,21 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
 
+    # Log startup packet capture privilege diagnostic cleanly without crashing
+    from app.network.packet_analysis import packet_analyzer
+    pcap_supported, pcap_reason = packet_analyzer.is_supported()
+    if not pcap_supported:
+        logger.warning(
+            f"[Privilege Check] Live packet sniffing unavailable ({pcap_reason}). "
+            "NetScope started safely in zero-admin diagnostics mode; offline .pcap inspection remains available."
+        )
+    else:
+        logger.info(f"[Privilege Check] Live packet capture ready: {pcap_reason}")
+
     monitor_task = asyncio.create_task(traffic_monitor.start_loop())
     yield
     # Shutdown: Stop traffic monitor and packet analyzer cleanly
     traffic_monitor.stop_loop()
-    from app.network.packet_analysis import packet_analyzer
     packet_analyzer.stop_capture()
     monitor_task.cancel()
     try:
@@ -82,6 +95,15 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+@app.exception_handler(Exception)
+async def global_safe_exception_handler(request: Request, exc: Exception):
+    """Prevents raw stack traces or internal details from leaking in unhandled 500 responses."""
+    logger.error(f"Unhandled exception on {request.method} {request.url.path}: {exc}", exc_info=True)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An internal server error occurred while processing the request."}
+    )
+
 # Security Headers Middleware
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
@@ -94,13 +116,13 @@ async def add_security_headers(request: Request, call_next):
         response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
     return response
 
-# Configure CORS
+# Configure Tightened CORS Policy
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
 )
 
 # Mount REST API
@@ -113,11 +135,24 @@ async def websocket_network_endpoint(websocket: WebSocket):
     try:
         while True:
             # Keep connection open; receive client pings if any
-            data = await websocket.receive_text()
+            await websocket.receive_text()
     except WebSocketDisconnect:
         traffic_monitor.disconnect_client(websocket)
     except Exception:
         traffic_monitor.disconnect_client(websocket)
+
+# WebSocket for live rate-limited packet stream
+@app.websocket("/ws/packets")
+async def websocket_packets_endpoint(websocket: WebSocket):
+    from app.network.packet_analysis import packet_analyzer
+    await packet_analyzer.connect_ws_client(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        packet_analyzer.disconnect_ws_client(websocket)
+    except Exception:
+        packet_analyzer.disconnect_ws_client(websocket)
 
 @app.get("/")
 async def root():

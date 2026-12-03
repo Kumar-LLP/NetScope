@@ -4,6 +4,9 @@ export interface HealthInfo {
   platform: string;
   db_connected: boolean;
   timestamp: string;
+  packet_capture_capable?: boolean;
+  packet_capture_mode?: string;
+  packet_capture_privilege_status?: string;
 }
 
 export interface NetworkInterface {
@@ -300,39 +303,122 @@ export interface PacketCaptureSession {
   stopped_at?: string | null;
 }
 
+export interface TCPStatistics {
+  packets: number;
+  bytes: number;
+  syn_count: number;
+  ack_count: number;
+  fin_count: number;
+  rst_count: number;
+  top_ports: Record<string, number>;
+}
+
+export interface UDPStatistics {
+  packets: number;
+  bytes: number;
+  top_ports: Record<string, number>;
+}
+
+export interface ICMPStatistics {
+  packets: number;
+  bytes: number;
+  echo_request_count: number;
+  echo_reply_count: number;
+  other_icmp_count: number;
+}
+
+export interface DNSStatistics {
+  packets: number;
+  bytes: number;
+  queries: number;
+  responses: number;
+  recent_qnames: string[];
+}
+
+export interface SupportedCaptureInterface {
+  name: string;
+  ip_address?: string | null;
+  interface_type: string;
+  is_up: boolean;
+  capture_capable: boolean;
+  driver_name?: string | null;
+}
+
 export interface PacketStats {
   total_packets: number;
   tcp_packets: number;
   udp_packets: number;
   icmp_packets: number;
   dns_packets: number;
+  arp_packets?: number;
+  ipv6_packets?: number;
   other_packets: number;
   total_bytes: number;
+  protocols?: Record<string, number>;
   duration_seconds: number;
+  packets_per_sec?: number;
+  bytes_per_sec?: number;
+  tcp_stats?: TCPStatistics;
+  udp_stats?: UDPStatistics;
+  icmp_stats?: ICMPStatistics;
+  dns_stats?: DNSStatistics;
+}
+
+export interface PacketHeaderRecord {
+  id?: number;
+  timestamp: string;
+  epoch_ts?: number;
+  interface_name?: string | null;
+  protocol: string;
+  transport?: string;
+  src_mac?: string | null;
+  dst_mac?: string | null;
+  ethertype?: string | null;
+  src_ip: string;
+  dst_ip: string;
+  ip_version?: number | null;
+  ttl?: number | null;
+  protocol_number?: number | null;
+  protocol_name?: string | null;
+  src_port: number | null;
+  dst_port: number | null;
+  tcp_flags?: string | null;
+  tcp_flags_detail?: Record<string, boolean>;
+  seq_num?: number | null;
+  ack_num?: number | null;
+  length: number;
+  payload_size?: number;
+  tls_sni?: string | null;
+  http_info?: string | null;
+  dns_qname?: string | null;
+  payload_ascii?: string | null;
+  payload_hex?: string | null;
+  summary: string;
 }
 
 export interface PacketCaptureStatus {
   is_capturing?: boolean;
   is_running?: boolean;
+  stop_pending?: boolean;
+  session_status?: string;
   supported?: boolean;
+  capture_backend?: string;
+  has_pcap_data?: boolean;
   session_id?: string | null;
   interface_name?: string | null;
+  max_packets?: number | null;
+  protocol_filter?: string | null;
+  bpf_filter?: string | null;
+  window_seconds?: number | null;
   stats?: PacketStats;
   note?: string | null;
   error_message?: string | null;
   total_captured?: number;
   protocol_distribution?: Record<string, number>;
-  top_conversations?: { src: string; dst: string; protocol: string; packets: number; bytes: number }[];
-  recent_packets?: {
-    timestamp: string;
-    protocol: string;
-    src_ip: string;
-    dst_ip: string;
-    src_port: number | null;
-    dst_port: number | null;
-    length: number;
-    summary: string;
-  }[];
+  top_conversations?: { src: string; dst: string; protocol: string; packets: number; bytes: number; last_seen?: string }[];
+  recent_packets?: PacketHeaderRecord[];
+  supported_interfaces?: SupportedCaptureInterface[];
+  finalized?: boolean;
   start_time?: string | null;
   error?: string | null;
 }

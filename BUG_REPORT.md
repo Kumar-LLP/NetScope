@@ -141,7 +141,46 @@ This document maintains a complete catalog of identified bugs, functional gaps, 
 - **Root Cause**: Topbar badge had indicator, but layout lacked an alert banner over the main content area.
 - **Recommended Fix**: Insert an animated warning banner at the top of the main content container in `Layout.tsx` whenever `!isConnected`.
 - **Verification Method**: Simulate WebSocket drop and verify alert banner visibility.
-- **Status**: Identified (Scheduled for Implementation in Phase 2).
+- **Status**: Resolved & Verified (`test_database_persistence_error_propagation`, `test_database_backup_and_restore`, etc.).
+
+---
+
+### BUG-09: Packet Capture Parameter & Schema Desynchronization (`max_packets`, BPF Filters, L2-L7 Fields)
+- **Finding ID**: `BUG-09`
+- **File Location**: `backend/app/api/endpoints.py`, `backend/app/network/packet_analysis.py`, `backend/app/schemas/network.py`
+- **Function / Component**: `start_packet_capture()`, `PacketAnalyzer`, `TrafficAnalyticsPage.tsx`
+- **Severity**: High
+- **Problem Description**: Frontend called `/api/packets/start?max_packets=500`, but the backend ignored `max_packets` and BPF filter parameters. Additionally, `PacketStats` overlapped UDP and DNS counters, omitted L2/L3/L4/L7 layered fields (MACs, EtherType, TTL, Seq/Ack, TCP flags detail, TLS SNI, HTTP info, Hex/ASCII payload dump), and omitted `recent_packets` / `top_conversations` expected by the UI.
+- **Root Cause**: Incomplete schema and dissector wiring in `PacketAnalyzer` and `endpoints.py`.
+- **Recommended Fix**: Add safe allowlisted BPF/protocol filtering, disjoint transport accounting (`tcp + udp + icmp + other == total`), full L2-L7 layered parsing, `.pcap` export/upload endpoints, and `/ws/packets` rate-limited live WebSocket streaming.
+- **Verification Method**: Verified via `test_packet_dissection_protocol_stats_and_no_payload_leak` and `test_packet_start_validation_and_db_sync`.
+- **Status**: Resolved & Verified.
+
+---
+
+### BUG-10: Premature Stop Reporting & Scapy Unbuilt-Ether `len(pkt)` Crash
+- **Finding ID**: `BUG-10`
+- **File Location**: `backend/app/network/packet_analysis.py`
+- **Function / Component**: `stop_capture()`, `_dissect_packet()`, `start_packet_capture()`
+- **Severity**: High
+- **Problem Description**: (1) `stop_capture()` unconditionally set `is_capturing = False` even when the worker thread remained alive after `join(timeout)`. (2) Fast captures completing before `start_packet_capture` returned skipped inserting a DB row in `packet_capture_sessions`. (3) Calling `len(pkt)` on Scapy `Ether()` objects without Npcap interfaces threw a lazy `ValueError` inside `process_packet`, silently dropping frames.
+- **Root Cause**: Unconditional state mutation in `stop_capture()`, missing pre-exit DB sync check on `start_packet_capture()`, and unguarded Scapy `len(pkt)` resolution.
+- **Recommended Fix**: Preserve `is_capturing = True` / `stop_pending = True` while `worker_thread.is_alive()`, sync completed DB rows unconditionally when `session_id` exists, and wrap frame sizing in `_safe_packet_length()`.
+- **Verification Method**: Verified via `test_packet_stop_never_claims_stopped_while_worker_alive` and `test_packet_start_validation_and_db_sync`.
+- **Status**: Resolved & Verified.
+
+---
+
+### BUG-11: Missing Quotes/Brackets/Backslash Guards & Wildcard CORS Methods/Headers
+- **Finding ID**: `BUG-11`
+- **File Location**: `backend/app/network/diagnostics.py`, `backend/app/main.py`
+- **Function / Component**: `sanitize_target()`, CORS middleware, global exception handler
+- **Severity**: Medium
+- **Problem Description**: `sanitize_target()` did not explicitly block `'`, `"`, `\`, `(`, `)`, `{`, `}`, `[`, `]`, and `main.py` allowed `allow_methods=["*"]` / `allow_headers=["*"]` on CORS.
+- **Root Cause**: Permissive CORS defaults and partial character blocklist.
+- **Recommended Fix**: Enforce strict metacharacter/bracket validation in `sanitize_target()`, explicit CORS method/header allowlists, and a safe global exception handler.
+- **Verification Method**: Verified via `test_cli_sniffer_offline_pcap_and_hardened_sanitize` and full pytest suite.
+- **Status**: Resolved & Verified.
 
 ---
 

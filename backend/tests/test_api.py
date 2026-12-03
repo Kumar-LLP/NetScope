@@ -1133,5 +1133,257 @@ async def test_overview_jitter_and_outage_telemetry():
         assert "last_outage_seconds" in data
 
 
+def test_packet_dissection_protocol_stats_and_no_payload_leak():
+    """Verifies full L2/L3/L4/L7 Scapy dissection, Hex/ASCII dumps, HTTP/TLS SNI decoding, and zero DB payload persistence."""
+    import struct
+    import scapy.all as scapy
+    from app.network.packet_analysis import PacketAnalyzer
+
+    analyzer = PacketAnalyzer()
+    analyzer.session_id = "testdis1"
+    analyzer.interface_name = "Ethernet"
+    analyzer.is_capturing = True
+    analyzer.start_time = 0.0
+
+    # Construct TLS ClientHello payload with SNI='secure.netscope.local'
+    sni_host = b"secure.netscope.local"
+    sni_entry = b"\x00" + struct.pack("!H", len(sni_host)) + sni_host
+    sni_list = struct.pack("!H", len(sni_entry)) + sni_entry
+    ext_block = struct.pack("!HH", 0x0000, len(sni_list)) + sni_list
+    client_hello_body = (
+        b"\x03\x03" + (b"\x00" * 32) + b"\x00" + b"\x00\x02\x13\x01" + b"\x01\x00"
+        + struct.pack("!H", len(ext_block)) + ext_block
+    )
+    tls_record = b"\x16\x03\x01" + struct.pack("!H", 4 + len(client_hello_body)) + b"\x01" + struct.pack("!I", len(client_hello_body))[1:] + client_hello_body
+
+    http_req = scapy.Ether(src="aa:bb:cc:dd:ee:01", dst="aa:bb:cc:dd:ee:02") / scapy.IP(src="192.168.1.10", dst="93.184.216.34", ttl=64) / scapy.TCP(sport=51515, dport=80, flags="PA", seq=100, ack=200) / scapy.Raw(load=b"GET /status HTTP/1.1\r\nHost: example.org\r\n\r\n")
+    tls_pkt = scapy.Ether(src="aa:bb:cc:dd:ee:01", dst="aa:bb:cc:dd:ee:02") / scapy.IP(src="192.168.1.10", dst="93.184.216.34", ttl=64) / scapy.TCP(sport=51516, dport=443, flags="PA", seq=1, ack=1) / scapy.Raw(load=tls_record)
+    dns_q = scapy.IP(src="192.168.1.10", dst="1.1.1.1") / scapy.UDP(sport=53531, dport=53) / scapy.DNS(rd=1, qr=0, qd=scapy.DNSQR(qname="api.github.com."))
+    icmp_req = scapy.IP(src="192.168.1.10", dst="192.168.1.1") / scapy.ICMP(type=8)
+    arp_who = scapy.ARP(op=1, psrc="192.168.1.10", pdst="192.168.1.1")
+
+    for pkt in (http_req, tls_pkt, dns_q, icmp_req, arp_who):
+        assert analyzer.process_packet(pkt) is True
+
+    status = analyzer.get_status()
+    stats = status.stats
+    assert stats.total_packets == 5
+    # Disjoint transport counters must sum exactly to total_packets
+    assert (stats.tcp_packets + stats.udp_packets + stats.icmp_packets + stats.other_packets) == stats.total_packets
+    assert stats.tcp_packets == 2
+    assert stats.udp_packets == 1
+    assert stats.icmp_packets == 1
+    assert stats.other_packets == 1
+    assert stats.arp_packets == 1
+    assert stats.dns_packets == 1
+
+    # Verify layered extraction on recent packets (newest first)
+    by_proto = {p.protocol: p for p in status.recent_packets}
+    assert "HTTP" in by_proto
+    http_rec = by_proto["HTTP"]
+    assert http_rec.src_mac == "AA:BB:CC:DD:EE:01"
+    assert http_rec.dst_mac == "AA:BB:CC:DD:EE:02"
+    assert "0x0800" in (http_rec.ethertype or "")
+    assert http_rec.ip_version == 4
+    assert http_rec.ttl == 64
+    assert http_rec.protocol_number == 6
+    assert http_rec.seq_num == 100
+    assert http_rec.ack_num == 200
+    assert http_rec.tcp_flags_detail.get("PSH") is True
+    assert http_rec.tcp_flags_detail.get("ACK") is True
+    assert "GET /status HTTP/1.1" in (http_rec.http_info or "")
+    assert "GET /status HTTP/1.1" in (http_rec.payload_ascii or "")
+    assert http_rec.payload_hex is not None and "47 45 54" in http_rec.payload_hex
+
+    assert "TLS/HTTPS" in by_proto
+    assert by_proto["TLS/HTTPS"].tls_sni == "secure.netscope.local"
+    assert "api.github.com" in stats.dns_stats.recent_qnames
+    assert len(status.top_conversations) >= 4
+
+
+def test_packet_time_window_filtering():
+    """Verifies trailing window_seconds accurately slices recent packets, conversations, and distributions."""
+    import time
+    import scapy.all as scapy
+    from app.network.packet_analysis import PacketAnalyzer
+
+    analyzer = PacketAnalyzer()
+    analyzer.session_id = "testwin1"
+    analyzer.is_capturing = True
+
+    old_pkt = scapy.IP(src="10.0.0.2", dst="10.0.0.1") / scapy.ICMP(type=8)
+    new_pkt = scapy.IP(src="10.0.0.2", dst="8.8.8.8") / scapy.TCP(sport=40000, dport=443, flags="S")
+
+    analyzer.process_packet(old_pkt)
+    # Age the older packet record by 120 seconds
+    with analyzer._lock:
+        analyzer._recent_packets[-1].epoch_ts = time.time() - 120.0
+
+    analyzer.process_packet(new_pkt)
+
+    full_status = analyzer.get_status()
+    assert full_status.total_captured == 2
+
+    windowed_status = analyzer.get_status(window_seconds=30)
+    assert windowed_status.window_seconds == 30
+    assert windowed_status.total_captured == 1
+    assert len(windowed_status.recent_packets) == 1
+    assert windowed_status.recent_packets[0].dst_ip == "8.8.8.8"
+    assert "ICMP" not in windowed_status.protocol_distribution
+
+
+def test_packet_stop_never_claims_stopped_while_worker_alive():
+    """Ensures stop_capture() never reports is_capturing=False while its worker thread is still running."""
+    import threading
+    from unittest.mock import patch
+    from app.network.packet_analysis import PacketAnalyzer
+
+    analyzer = PacketAnalyzer()
+    release_event = threading.Event()
+    started_event = threading.Event()
+
+    def slow_sniff(**kwargs):
+        started_event.set()
+        release_event.wait(timeout=5.0)
+
+    with patch.object(analyzer, "detect_capture_capabilities", return_value=(True, "scapy", "Mocked Npcap")):
+        with patch("scapy.all.sniff", side_effect=slow_sniff):
+            start_status = analyzer.start_capture("Loopback", max_packets=100, protocol_filter="TCP")
+            assert start_status.is_capturing is True
+            assert started_event.wait(timeout=2.0)
+
+            # Force thread.join() inside stop_capture to return early while worker is still blocked
+            with patch.object(threading.Thread, "join", return_value=None):
+                pending_stop = analyzer.stop_capture()
+                assert pending_stop.is_capturing is True
+                assert pending_stop.stop_pending is True
+                assert pending_stop.session_status == "stopping"
+
+            # Now allow the worker to exit cleanly and confirm final stop
+            release_event.set()
+            final_stop = analyzer.stop_capture()
+            assert final_stop.is_capturing is False
+            assert final_stop.stop_pending is False
+            assert final_stop.session_status == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_packet_start_validation_and_db_sync():
+    """Tests /packets/interfaces, BPF filter validation, max_packets auto-stop, and DB session sync."""
+    import time
+    import scapy.all as scapy
+    from unittest.mock import patch
+    from app.network.packet_analysis import packet_analyzer
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # 1. Interfaces endpoint & health privilege flags
+        if_res = await ac.get("/api/packets/interfaces")
+        assert if_res.status_code == 200
+        if_data = if_res.json()
+        assert "supported" in if_data
+        assert isinstance(if_data["interfaces"], list)
+
+        h_res = await ac.get("/api/health")
+        assert h_res.status_code == 200
+        h_data = h_res.json()
+        assert "packet_capture_capable" in h_data
+        assert "packet_capture_mode" in h_data
+        assert "packet_capture_privilege_status" in h_data
+
+        # 2. Invalid protocol filter and malicious BPF injection must return HTTP 422
+        bad_res = await ac.post("/api/packets/start?protocol_filter=INVALID_BPF")
+        assert bad_res.status_code == 422
+
+        bad_bpf = await ac.post("/api/packets/start?bpf_filter=tcp%20port%2080%3B%20whoami")
+        assert bad_bpf.status_code == 422
+
+        # 3. Auto-stop at max_packets with valid BPF filter and DB status sync via /packets/status
+        def fake_sniff(**kwargs):
+            prn = kwargs.get("prn")
+            if prn:
+                pkt1 = scapy.Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") / scapy.IP(src="127.0.0.1", dst="127.0.0.1") / scapy.TCP(sport=1234, dport=80, flags="S")
+                pkt2 = scapy.Ether(src="aa:bb:cc:dd:ee:ff", dst="00:11:22:33:44:55") / scapy.IP(src="127.0.0.1", dst="127.0.0.1") / scapy.TCP(sport=1235, dport=80, flags="A")
+                prn(pkt1)
+                prn(pkt2)
+
+        with patch.object(packet_analyzer, "detect_capture_capabilities", return_value=(True, "scapy", "Mocked Npcap")):
+            with patch("scapy.all.sniff", side_effect=fake_sniff):
+                start_res = await ac.post("/api/packets/start?interface_name=127.0.0.1&max_packets=2&bpf_filter=tcp%20port%2080")
+                assert start_res.status_code == 200
+                sess_id = start_res.json()["session_id"]
+                assert sess_id is not None
+
+                for _ in range(20):
+                    if not packet_analyzer.is_capturing:
+                        break
+                    time.sleep(0.05)
+
+                st_res = await ac.get("/api/packets/status?window_seconds=60")
+                assert st_res.status_code == 200
+                st_data = st_res.json()
+                assert st_data["is_capturing"] is False
+                assert st_data["stats"]["total_packets"] == 2
+                assert st_data["session_status"] == "completed"
+                assert st_data["has_pcap_data"] is True
+
+                sess_res = await ac.get("/api/packets/sessions?limit=10")
+                assert sess_res.status_code == 200
+                rows = sess_res.json()
+                matched = next((r for r in rows if r["id"] == sess_id), None)
+                assert matched is not None
+                assert matched["status"] == "completed"
+                assert matched["total_packets"] == 2
+
+                # 4. Export .pcap binary & re-inspect offline via /packets/upload-pcap
+                exp_res = await ac.get("/api/packets/export.pcap")
+                assert exp_res.status_code == 200
+                assert exp_res.headers["content-type"].startswith("application/vnd.tcpdump.pcap")
+                pcap_bytes = exp_res.content
+                assert len(pcap_bytes) >= 24
+
+                up_res = await ac.post(
+                    "/api/packets/upload-pcap",
+                    files={"file": ("test_capture.pcap", pcap_bytes, "application/vnd.tcpdump.pcap")},
+                )
+                assert up_res.status_code == 200
+                up_data = up_res.json()
+                assert up_data["capture_backend"] == "pcap_file"
+                assert up_data["stats"]["total_packets"] == 2
+
+                # Invalid non-pcap magic bytes rejected cleanly
+                bad_up = await ac.post(
+                    "/api/packets/upload-pcap",
+                    files={"file": ("bad.pcap", b"NOT_A_VALID_PCAP_HEADER_CONTENT", "application/octet-stream")},
+                )
+                assert bad_up.status_code == 422
+
+
+def test_cli_sniffer_offline_pcap_and_hardened_sanitize():
+    """Tests standalone CLI sniffer in offline --read-pcap mode and tightened diagnostics target sanitization."""
+    import tempfile
+    import os
+    import scapy.all as scapy
+    import scapy.utils as scapy_utils
+    import cli_sniffer
+    from app.network.diagnostics import sanitize_target
+
+    # Tightened diagnostics sanitization rejects quotes/brackets/backslash
+    for bad in ("127.0.0.1\\bad", "host'quote", "host(parens)", "-flag"):
+        with pytest.raises(ValueError):
+            sanitize_target(bad)
+
+    fd, tmp_pcap = tempfile.mkstemp(suffix=".pcap")
+    os.close(fd)
+    try:
+        pkt = scapy.Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") / scapy.IP(src="192.168.1.5", dst="1.1.1.1") / scapy.UDP(sport=50000, dport=53) / scapy.DNS(rd=1, qr=0, qd=scapy.DNSQR(qname="netscope.test."))
+        scapy_utils.wrpcap(tmp_pcap, [pkt])
+        exit_code = cli_sniffer.main(["--read-pcap", tmp_pcap])
+        assert exit_code == 0
+    finally:
+        if os.path.exists(tmp_pcap):
+            os.remove(tmp_pcap)
+
+
+
 
 

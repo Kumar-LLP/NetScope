@@ -8,6 +8,9 @@ class HealthResponse(BaseModel):
     platform: str
     db_connected: bool
     timestamp: datetime
+    packet_capture_capable: bool = False
+    packet_capture_mode: str = "unavailable"
+    packet_capture_privilege_status: str = ""
 
 class InterfaceSchema(BaseModel):
     name: str
@@ -230,23 +233,132 @@ class PaginatedDevicesResponse(BaseModel):
     total_pages: int
     devices: List[DeviceSchema]
 
+class PacketHeaderRecord(BaseModel):
+    id: int = 0
+    timestamp: str
+    epoch_ts: float
+    interface_name: Optional[str] = None
+    protocol: str
+    transport: str = "OTHER"
+    # Layer 2
+    src_mac: Optional[str] = None
+    dst_mac: Optional[str] = None
+    ethertype: Optional[str] = None
+    # Layer 3
+    src_ip: str
+    dst_ip: str
+    ip_version: Optional[int] = None
+    ttl: Optional[int] = None
+    protocol_number: Optional[int] = None
+    protocol_name: Optional[str] = None
+    # Layer 4
+    src_port: Optional[int] = None
+    dst_port: Optional[int] = None
+    tcp_flags: Optional[str] = None
+    tcp_flags_detail: Dict[str, bool] = Field(default_factory=dict)
+    seq_num: Optional[int] = None
+    ack_num: Optional[int] = None
+    # Layer 7 / Payload
+    length: int
+    payload_size: int = 0
+    tls_sni: Optional[str] = None
+    http_info: Optional[str] = None
+    dns_qname: Optional[str] = None
+    payload_ascii: Optional[str] = None
+    payload_hex: Optional[str] = None
+    summary: str
+
+
+class ConversationSummary(BaseModel):
+    src: str
+    dst: str
+    protocol: str
+    packets: int
+    bytes: int
+    last_seen: str
+
+
+class TCPStatistics(BaseModel):
+    packets: int = 0
+    bytes: int = 0
+    syn_count: int = 0
+    ack_count: int = 0
+    fin_count: int = 0
+    rst_count: int = 0
+    top_ports: Dict[int, int] = Field(default_factory=dict)
+
+
+class UDPStatistics(BaseModel):
+    packets: int = 0
+    bytes: int = 0
+    top_ports: Dict[int, int] = Field(default_factory=dict)
+
+
+class ICMPStatistics(BaseModel):
+    packets: int = 0
+    bytes: int = 0
+    echo_request_count: int = 0
+    echo_reply_count: int = 0
+    other_icmp_count: int = 0
+
+
+class DNSStatistics(BaseModel):
+    packets: int = 0
+    bytes: int = 0
+    queries: int = 0
+    responses: int = 0
+    recent_qnames: List[str] = Field(default_factory=list)
+
+
+class SupportedCaptureInterface(BaseModel):
+    name: str
+    ip_address: Optional[str] = None
+    interface_type: str = "ethernet"
+    is_up: bool = True
+    capture_capable: bool = False
+    driver_name: Optional[str] = None
+
+
 class PacketStats(BaseModel):
     total_packets: int = 0
     tcp_packets: int = 0
     udp_packets: int = 0
     icmp_packets: int = 0
     dns_packets: int = 0
+    arp_packets: int = 0
+    ipv6_packets: int = 0
     other_packets: int = 0
     total_bytes: int = 0
-    protocols: Dict[str, int] = {}
+    protocols: Dict[str, int] = Field(default_factory=dict)
     duration_seconds: float = 0.0
+    packets_per_sec: float = 0.0
+    bytes_per_sec: float = 0.0
+    tcp_stats: TCPStatistics = Field(default_factory=TCPStatistics)
+    udp_stats: UDPStatistics = Field(default_factory=UDPStatistics)
+    icmp_stats: ICMPStatistics = Field(default_factory=ICMPStatistics)
+    dns_stats: DNSStatistics = Field(default_factory=DNSStatistics)
+
 
 class PacketCaptureStatusResponse(BaseModel):
     is_capturing: bool = False
+    stop_pending: bool = False
+    session_status: str = "idle"  # 'idle', 'running', 'stopping', 'completed', 'stopped', 'error'
     supported: bool = True
+    capture_backend: str = "none"  # 'scapy', 'raw_socket', 'pcap_file', 'none'
+    has_pcap_data: bool = False
     session_id: Optional[str] = None
     interface_name: Optional[str] = None
+    max_packets: Optional[int] = None
+    protocol_filter: Optional[str] = None
+    bpf_filter: Optional[str] = None
+    window_seconds: Optional[int] = None
+    total_captured: int = 0
     stats: PacketStats
+    protocol_distribution: Dict[str, int] = Field(default_factory=dict)
+    top_conversations: List[ConversationSummary] = Field(default_factory=list)
+    recent_packets: List[PacketHeaderRecord] = Field(default_factory=list)
+    supported_interfaces: List[SupportedCaptureInterface] = Field(default_factory=list)
+    finalized: bool = False
     note: Optional[str] = None
     error_message: Optional[str] = None
 

@@ -9,7 +9,7 @@ import re
 import ipaddress
 from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, Body
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, Body, UploadFile, File
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, desc
@@ -117,19 +117,24 @@ _last_open_ports: List[Dict[str, Any]] = []
 
 @router.get("/health", response_model=HealthResponse)
 async def health_check(db: AsyncSession = Depends(get_db)):
-    """Validates backend service operational health and database connectivity."""
+    """Validates backend service operational health, database connectivity, and raw packet capture privilege status."""
     db_ok = True
     try:
         await db.execute(select(1))
     except Exception:
         db_ok = False
 
+    cap_ok, cap_backend, cap_reason = packet_analyzer.detect_capture_capabilities()
+
     return HealthResponse(
         status="healthy" if db_ok else "degraded",
         version=settings.VERSION,
         platform=f"{platform.system()}-{platform.release()}",
         db_connected=db_ok,
-        timestamp=datetime.now(timezone.utc)
+        timestamp=datetime.now(timezone.utc),
+        packet_capture_capable=cap_ok,
+        packet_capture_mode=cap_backend,
+        packet_capture_privilege_status=cap_reason,
     )
 
 @router.get("/network/interfaces", response_model=List[InterfaceSchema])
@@ -1402,24 +1407,98 @@ async def get_settings():
 # PACKET-LEVEL ANALYSIS & CAPTURE SESSIONS
 # =========================================================================
 
+async def _sync_packet_session_to_db(status: PacketCaptureStatusResponse, db: AsyncSession) -> None:
+    """Synchronizes finalized/errored in-memory capture session metrics to SQLite."""
+    if not status.session_id:
+        return
+    res = await db.execute(
+        select(PacketCaptureSessionModel).where(PacketCaptureSessionModel.id == status.session_id)
+    )
+    sess = res.scalars().first()
+    if not sess:
+        return
+
+    sess.total_packets = status.stats.total_packets
+    sess.tcp_packets = status.stats.tcp_packets
+    sess.udp_packets = status.stats.udp_packets
+    sess.icmp_packets = status.stats.icmp_packets
+    sess.dns_packets = status.stats.dns_packets
+    sess.other_packets = status.stats.other_packets
+    sess.total_bytes = status.stats.total_bytes
+    sess.duration_seconds = status.stats.duration_seconds
+    sess.error_message = status.error_message
+
+    if status.is_capturing:
+        sess.status = "stopping" if status.stop_pending else "running"
+    else:
+        if status.error_message:
+            sess.status = "error"
+        elif status.session_status in ("completed", "stopped", "error"):
+            sess.status = status.session_status
+        else:
+            sess.status = "completed"
+        sess.stopped_at = sess.stopped_at or datetime.now(timezone.utc)
+        packet_analyzer.mark_db_synced()
+
+    await db.commit()
+
+
+@router.get("/packets/interfaces")
+async def list_capture_interfaces():
+    """Returns host network interfaces annotated with real packet capture driver capability."""
+    supported, reason = packet_analyzer.is_supported()
+    return {
+        "supported": supported,
+        "reason": reason,
+        "interfaces": packet_analyzer.get_supported_interfaces(),
+    }
+
+
 @router.post("/packets/start", response_model=PacketCaptureStatusResponse)
 async def start_packet_capture(
     interface_name: Optional[str] = Query(None, description="Interface to bind capture to"),
+    max_packets: int = Query(default=500, ge=1, le=5000, description="Maximum packets to capture before auto-stop"),
+    protocol_filter: Optional[str] = Query(default="ALL", description="Optional protocol preset (ALL, TCP, UDP, ICMP, DNS, ARP, HTTP, HTTPS)"),
+    bpf_filter: Optional[str] = Query(default=None, description="Optional BPF expression (e.g. 'tcp port 80', 'host 192.168.1.1')"),
     db: AsyncSession = Depends(get_db)
 ):
-    """Starts an opt-in packet analysis session on the specified or default interface."""
+    """Starts an opt-in packet analysis session on the specified or default interface with optional BPF filter."""
     iface = interface_name or traffic_monitor.selected_interface or traffic_monitor.get_auto_interface()
-    status = packet_analyzer.start_capture(iface)
-    if status.is_capturing and status.session_id:
+    try:
+        status = packet_analyzer.start_capture(
+            iface_name=iface,
+            max_packets=max_packets,
+            protocol_filter=protocol_filter,
+            bpf_filter=bpf_filter,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    if status.session_id:
         try:
-            sess_record = PacketCaptureSessionModel(
-                id=status.session_id,
-                interface_name=iface,
-                status="running",
-                started_at=datetime.now(timezone.utc)
+            existing_res = await db.execute(
+                select(PacketCaptureSessionModel).where(PacketCaptureSessionModel.id == status.session_id)
             )
-            db.add(sess_record)
-            await db.commit()
+            existing_sess = existing_res.scalars().first()
+            if not existing_sess:
+                # Reconcile any orphaned running sessions left by prior crash/restart
+                await db.execute(
+                    update(PacketCaptureSessionModel)
+                    .where(
+                        PacketCaptureSessionModel.status.in_(["running", "stopping"]),
+                        PacketCaptureSessionModel.id != status.session_id
+                    )
+                    .values(status="interrupted", stopped_at=datetime.now(timezone.utc))
+                )
+                sess_record = PacketCaptureSessionModel(
+                    id=status.session_id,
+                    interface_name=status.interface_name or iface,
+                    status="running",
+                    started_at=datetime.now(timezone.utc)
+                )
+                db.add(sess_record)
+                await db.flush()
+            await _sync_packet_session_to_db(status, db)
         except Exception as e:
             await db.rollback()
             raise HTTPException(
@@ -1428,27 +1507,14 @@ async def start_packet_capture(
             ) from e
     return status
 
+
 @router.post("/packets/stop", response_model=PacketCaptureStatusResponse)
 async def stop_packet_capture(db: AsyncSession = Depends(get_db)):
-    """Stops the active packet analysis session and finalizes duration."""
+    """Stops the active packet analysis session cleanly and persists final statistics."""
     status = packet_analyzer.stop_capture()
     if status.session_id:
         try:
-            res = await db.execute(select(PacketCaptureSessionModel).where(PacketCaptureSessionModel.id == status.session_id))
-            sess = res.scalars().first()
-            if sess:
-                sess.status = "completed"
-                sess.total_packets = status.stats.total_packets
-                sess.tcp_packets = status.stats.tcp_packets
-                sess.udp_packets = status.stats.udp_packets
-                sess.icmp_packets = status.stats.icmp_packets
-                sess.dns_packets = status.stats.dns_packets
-                sess.other_packets = status.stats.other_packets
-                sess.total_bytes = status.stats.total_bytes
-                sess.duration_seconds = status.stats.duration_seconds
-                sess.error_message = status.error_message
-                sess.stopped_at = datetime.now(timezone.utc)
-                await db.commit()
+            await _sync_packet_session_to_db(status, db)
         except Exception as e:
             await db.rollback()
             raise HTTPException(
@@ -1457,23 +1523,101 @@ async def stop_packet_capture(db: AsyncSession = Depends(get_db)):
             ) from e
     return status
 
+
 @router.get("/packets/status", response_model=PacketCaptureStatusResponse)
-async def get_packet_capture_status():
-    """Returns the live packet capture status and protocol distribution."""
-    return packet_analyzer.get_status()
+async def get_packet_capture_status(
+    window_seconds: Optional[int] = Query(default=None, ge=1, le=86400, description="Optional trailing time window in seconds for filtered stats"),
+    include_interfaces: bool = Query(default=True, description="Include interface capture capability metadata"),
+    db: AsyncSession = Depends(get_db)
+):
+    """Returns live packet capture status, protocol distribution, top conversations, and optional windowed headers."""
+    status = packet_analyzer.get_status(
+        window_seconds=window_seconds,
+        include_interfaces=include_interfaces,
+    )
+    if packet_analyzer.needs_db_sync():
+        try:
+            await _sync_packet_session_to_db(status, db)
+        except Exception as e:
+            await db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail=f"Database sync failure for finalized packet session: {str(e)}"
+            ) from e
+    return status
+
 
 @router.get("/packets/sessions")
 async def list_packet_sessions(
     limit: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db)
 ):
-    """Returns historical packet capture sessions."""
+    """Returns historical packet capture sessions, reconciling any orphaned running rows."""
+    if packet_analyzer.needs_db_sync():
+        try:
+            await _sync_packet_session_to_db(packet_analyzer.get_status(), db)
+        except Exception:
+            await db.rollback()
+
+    if not packet_analyzer.is_capturing:
+        try:
+            await db.execute(
+                update(PacketCaptureSessionModel)
+                .where(PacketCaptureSessionModel.status.in_(["running", "stopping"]))
+                .values(status="interrupted", stopped_at=datetime.now(timezone.utc))
+            )
+            await db.commit()
+        except Exception:
+            await db.rollback()
+
     res = await db.execute(
         select(PacketCaptureSessionModel)
         .order_by(desc(PacketCaptureSessionModel.started_at))
         .limit(limit)
     )
     return res.scalars().all()
+
+
+@router.get("/packets/export.pcap")
+async def export_captured_pcap():
+    """Exports retained captured packets in standard Libpcap (.pcap) binary format via scapy.utils.wrpcap."""
+    try:
+        pcap_bytes = await asyncio.to_thread(packet_analyzer.export_pcap_bytes)
+        filename = f"netscope_capture_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.pcap"
+        return Response(
+            content=pcap_bytes,
+            media_type="application/vnd.tcpdump.pcap",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to export .pcap archive: {str(e)}") from e
+
+
+@router.post("/packets/upload-pcap", response_model=PacketCaptureStatusResponse)
+async def upload_and_inspect_pcap(
+    file: UploadFile = File(..., description="Capture file (.pcap, .pcapng, .cap, max 10 MB)"),
+    max_packets: int = Query(default=1000, ge=1, le=5000),
+):
+    """Parses an uploaded .pcap/.pcapng file offline using scapy.utils.rdpcap without requiring sniffing privileges."""
+    filename = (file.filename or "capture.pcap").strip()
+    if not filename.lower().endswith((".pcap", ".pcapng", ".cap")):
+        raise HTTPException(status_code=422, detail="Only .pcap, .pcapng, or .cap files are supported.")
+
+    max_bytes = 10 * 1024 * 1024  # 10 MB safety limit
+    raw_data = await file.read(max_bytes + 1)
+    if len(raw_data) > max_bytes:
+        raise HTTPException(status_code=413, detail="Uploaded capture file exceeds the 10 MB maximum limit.")
+
+    try:
+        return await asyncio.to_thread(packet_analyzer.inspect_pcap_bytes, raw_data, filename, max_packets)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to inspect uploaded capture file: {str(e)}") from e
 
 # =========================================================================
 # ANOMALY MANAGEMENT (SEPARATED EVALUATION & RETRIEVAL)

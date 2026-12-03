@@ -401,8 +401,9 @@ export const api = {
     return res.json();
   },
 
-  async getPacketCaptureStatus(): Promise<PacketCaptureStatus> {
-    const res = await fetch(`${API_BASE}/packets/status`);
+  async getPacketCaptureStatus(windowSeconds?: number | null): Promise<PacketCaptureStatus> {
+    const qs = windowSeconds ? `?window_seconds=${windowSeconds}` : '';
+    const res = await fetch(`${API_BASE}/packets/status${qs}`);
     if (!res.ok) throw new Error('Failed to fetch packet capture status');
     return res.json();
   },
@@ -413,8 +414,18 @@ export const api = {
     return res.json();
   },
 
-  async startPacketCapture(maxPackets: number = 500): Promise<{ status: string; message: string }> {
-    const res = await fetch(`${API_BASE}/packets/start?max_packets=${maxPackets}`, {
+  async startPacketCapture(
+    maxPackets: number = 500,
+    interfaceName?: string,
+    protocolFilter: string = 'ALL',
+    bpfFilter?: string
+  ): Promise<PacketCaptureStatus> {
+    const q = new URLSearchParams();
+    q.set('max_packets', String(maxPackets));
+    if (interfaceName) q.set('interface_name', interfaceName);
+    if (protocolFilter) q.set('protocol_filter', protocolFilter);
+    if (bpfFilter && bpfFilter.trim()) q.set('bpf_filter', bpfFilter.trim());
+    const res = await fetch(`${API_BASE}/packets/start?${q.toString()}`, {
       method: 'POST'
     });
     if (!res.ok) {
@@ -424,11 +435,34 @@ export const api = {
     return res.json();
   },
 
-  async stopPacketCapture(): Promise<{ status: string; message: string }> {
+  async stopPacketCapture(): Promise<PacketCaptureStatus> {
     const res = await fetch(`${API_BASE}/packets/stop`, {
       method: 'POST'
     });
     if (!res.ok) throw new Error('Failed to stop packet capture');
+    return res.json();
+  },
+
+  async exportPcap(): Promise<Blob> {
+    const res = await fetch(`${API_BASE}/packets/export.pcap`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to export .pcap archive' }));
+      throw new Error(err.detail || 'Failed to export .pcap archive');
+    }
+    return res.blob();
+  },
+
+  async uploadPcap(file: File, maxPackets: number = 1000): Promise<PacketCaptureStatus> {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${API_BASE}/packets/upload-pcap?max_packets=${maxPackets}`, {
+      method: 'POST',
+      body: form
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to inspect .pcap file' }));
+      throw new Error(err.detail || 'Failed to inspect .pcap file');
+    }
     return res.json();
   },
 

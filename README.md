@@ -130,18 +130,28 @@ npm.cmd run dev
 ```
 *Frontend Operations Center will be available at `http://localhost:5173`.*
 
+#### 3. Standalone CLI Packet Sniffer (`cli_sniffer.py`):
+```powershell
+cd backend
+# Live capture with optional BPF filter & PCAP export (requires Npcap on Windows / sudo on Linux)
+.\.venv\Scripts\python.exe cli_sniffer.py --interface "Wi-Fi" --filter "tcp port 443" --count 50 --output capture.pcap
+
+# Offline .pcap inspection (runs without elevated privileges)
+.\.venv\Scripts\python.exe cli_sniffer.py --read-pcap capture.pcap
+```
+
 ---
 
 ## 🧪 Testing & Verification
 
-NetScope includes an automated test suite verifying database operations, API validation, CIDR subnetting, port scanning guardrails, and interface enumerators:
+NetScope includes an automated test suite verifying database operations, API validation, CIDR subnetting, port scanning guardrails, layered packet dissection, `.pcap` export/upload, and CLI sniffer routines:
 
 ```powershell
 cd backend
 .\.venv\Scripts\pytest.exe tests/ -v
 ```
 
-### Verified Test Results (36 / 36 Passed - 100%):
+### Verified Test Results (58 / 58 Passed - 100%):
 - `test_health_endpoint`: **PASSED** (Verifies FastAPI lifespan and SQLite WAL connectivity).
 - `test_interfaces_endpoint`: **PASSED** (Verifies physical/virtual NIC enumeration via psutil).
 - `test_overview_endpoint`: **PASSED** (Verifies health score calculation and gateway routing).
@@ -189,6 +199,17 @@ cd backend
 - `test_websocket_slow_client_queue_isolation`: **PASSED** (Verifies slow client queue drops oldest message without blocking other subscribers).
 - `test_granular_history_cleanup`: **PASSED** (Verifies multi-tier retention days for metrics, diagnostics, scans, and security findings).
 - `test_database_persistence_error_propagation`: **PASSED** (Verifies database errors raise HTTP 500 without swallowing exceptions).
+- `test_database_backup_and_restore`: **PASSED** (Verifies online SQLite backup snapshots, integrity checks, and path traversal defenses).
+- `test_traceroute_persistence_and_history`: **PASSED** (Verifies traceroute DB persistence and history queries).
+- `test_diagnostics_history_endpoints`: **PASSED** (Verifies ping & DNS historical lookup retrieval).
+- `test_dns_ptr_automatic_reverse_lookup`: **PASSED** (Verifies automatic PTR reverse pointer domain conversion).
+- `test_alert_notification_lifecycle_and_preferences`: **PASSED** (Verifies alert dispatch, webhook settings, acknowledge/resolve lifecycle).
+- `test_overview_jitter_and_outage_telemetry`: **PASSED** (Verifies Jitter, Peak Bandwidth, and Outage counters in overview).
+- `test_packet_dissection_protocol_stats_and_no_payload_leak`: **PASSED** (Verifies L2/L3/L4/L7 packet parsing, HTTP/TLS SNI extraction, and Hex/ASCII formatting).
+- `test_packet_time_window_filtering`: **PASSED** (Verifies `window_seconds` time-windowed packet filtering).
+- `test_packet_stop_never_claims_stopped_while_worker_alive`: **PASSED** (Verifies worker thread safety during capture stop).
+- `test_packet_start_validation_and_db_sync`: **PASSED** (Verifies BPF allowlist validation, `max_packets` auto-stop DB sync, `.pcap` export & offline inspection).
+- `test_cli_sniffer_offline_pcap_and_hardened_sanitize`: **PASSED** (Verifies `cli_sniffer.py` offline inspection and tightened target sanitization).
 
 ---
 
@@ -212,11 +233,11 @@ For complete architectural specifications, API schemas, and security reports:
 ## 🛡️ Security Guardrails & Permissions
 
 - **Non-Elevated Privilege Safe**: Does not require Administrator privileges on Windows 11. Discovery sweeps use standard user-mode TCP sockets and system ARP cache.
-- **Packet Capture Driver Requirements**: Opt-in packet header capture uses Scapy. On Windows, it requires Npcap (installed in WinPcap API-compatible mode). On Linux, it requires `CAP_NET_RAW` or root privileges. When drivers are not installed, NetScope automatically informs the operator and operates safely in zero-admin mode without crashing or hanging.
+- **Packet Capture Driver Requirements**: Opt-in live packet sniffing uses Scapy (with raw IP socket fallback). On Windows, L2 capture requires Npcap (installed in WinPcap API-compatible mode). On Linux, it requires `CAP_NET_RAW` (`sudo setcap cap_net_raw,cap_net_admin=eip $(which python3)`) or `sudo`. When drivers or privileges are absent, NetScope logs a clear startup warning, exposes privilege flags via `/api/health`, and supports full **offline `.pcap` upload & inspection** without crashing.
 - **Accurate DNS Transport Security**: Standard operating system DNS queries operate over UDP port 53 in plaintext regardless of resolver IP address (such as 1.1.1.1 or 8.8.8.8) unless explicit local DoH/DoT forwarders are configured. NetScope accurately reflects transport layer exposure.
-- **Zero Shell Interpolation**: All external invocations (`ping`, `tracert`, `arp`) pass explicit tokenized argument arrays. Shell interpolation (`shell=True`) is strictly prohibited.
+- **Zero Shell Interpolation & Tightened Input/CORS Controls**: All external invocations (`ping`, `tracert`, `arp`, `netsh`) pass explicit tokenized argument arrays (`shell=True` forbidden), `sanitize_target()` rejects brackets/quotes/backslashes, BPF filters undergo strict token allowlisting, and CORS enforces explicit methods/headers.
 - **Strict Target Authorization**: Port diagnostics require explicit user confirmation acknowledging target ownership before execution.
-- **Zero Payload Capture**: NetScope measures byte counts and header metadata. It never captures, inspects, or logs plaintext traffic payloads or credentials.
+- **Memory-Only Bounded Packet Inspection**: Layered Hex/ASCII payload views and TLS SNI/HTTP metadata are inspected transiently inside a bounded 500-frame ring buffer (`packet_analysis.py`) and optional `.pcap` exports; SQLite session tables (`packet_capture_sessions`) never persist plaintext traffic payloads.
 
 ---
 
