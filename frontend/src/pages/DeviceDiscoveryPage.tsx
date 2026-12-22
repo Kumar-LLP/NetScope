@@ -82,9 +82,8 @@ export const DeviceDiscoveryPage: React.FC<DeviceDiscoveryPageProps> = ({
     }
   }, [page, pageSize, statusFilter, searchQuery]);
 
-  // Initial load
+  // Initial overview load
   useEffect(() => {
-    loadDevices(1, pageSize, statusFilter, searchQuery);
     api.getOverview().then(ov => {
       if (ov.cidr) setCidr(ov.cidr);
     }).catch(console.error);
@@ -95,8 +94,13 @@ export const DeviceDiscoveryPage: React.FC<DeviceDiscoveryPageProps> = ({
     loadDevices(page, pageSize, statusFilter, searchQuery);
   }, [page, pageSize, statusFilter]);
 
-  // Search input handler with delay
+  // Search input handler with delay (skip initial mount)
+  const searchMountedRef = React.useRef(false);
   useEffect(() => {
+    if (!searchMountedRef.current) {
+      searchMountedRef.current = true;
+      return;
+    }
     const timer = setTimeout(() => {
       loadDevices(1, pageSize, statusFilter, searchQuery);
     }, 300);
@@ -127,7 +131,13 @@ export const DeviceDiscoveryPage: React.FC<DeviceDiscoveryPageProps> = ({
       addToast('info', 'Discovery Sweep Initiated', `Sweeping subnet ${cidr || 'auto'}...`);
       const res = await api.discoverDevices(cidr || undefined, 10);
       setScanDuration(res.duration_seconds);
-      addToast('success', 'Discovery Complete', `Identified ${res.total_discovered} active hosts on subnet.`);
+      if (res.status === 'timed_out') {
+        addToast('info', 'Discovery Sweep Timed Out', `Partial sweep found ${res.total_discovered} hosts before timeout.`);
+      } else if (res.status === 'stopped') {
+        addToast('info', 'Discovery Sweep Stopped', `Stopped sweep after finding ${res.total_discovered} hosts.`);
+      } else {
+        addToast('success', 'Discovery Complete', `Identified ${res.total_discovered} active hosts on subnet.`);
+      }
       await loadDevices(1, pageSize, statusFilter, searchQuery);
     } catch (err: any) {
       addToast('error', 'Discovery Sweep Failed', err.message);
@@ -460,6 +470,8 @@ export const DeviceDiscoveryPage: React.FC<DeviceDiscoveryPageProps> = ({
                     <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
                       dev.status === 'online'
                         ? 'bg-emerald-950/40 text-emerald-400 border border-emerald-800/50'
+                        : dev.status === 'stale'
+                        ? 'bg-amber-950/40 text-amber-400 border border-amber-800/50'
                         : 'bg-slate-900/40 text-slate-500 border border-slate-700/50'
                     }`}>
                       {dev.status ? dev.status.toUpperCase() : 'UNKNOWN'}

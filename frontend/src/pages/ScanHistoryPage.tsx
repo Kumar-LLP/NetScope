@@ -71,7 +71,20 @@ export const ScanHistoryPage: React.FC = () => {
                   </td>
                   <td className="py-3 px-4 text-slate-300">{item.target_range}</td>
                   <td className="py-3 px-4">
-                    <Badge variant="emerald">COMPLETED</Badge>
+                    {(() => {
+                      const st = (item.status || 'unknown').toLowerCase();
+                      const variant =
+                        st === 'completed'
+                          ? 'emerald'
+                          : st === 'partial' || st === 'stopped'
+                          ? 'amber'
+                          : st === 'in_progress' || st === 'running'
+                          ? 'cyan'
+                          : st === 'timed_out' || st === 'failed' || st === 'error'
+                          ? 'rose'
+                          : 'gray';
+                      return <Badge variant={variant}>{st.toUpperCase()}</Badge>;
+                    })()}
                   </td>
                   <td className="py-3 px-4 text-cyber-text font-bold">{item.found_targets}</td>
                   <td className="py-3 px-4 text-cyber-subtext">{item.duration_seconds}s</td>

@@ -47,7 +47,9 @@ export const SettingsPage: React.FC = () => {
     try {
       setPruning(true);
       const res = await api.cleanupHistory(30);
-      setPruneResult(`Pruned ${res.pruned?.metrics || 0} telemetry rows and ${res.pruned?.diagnostics || 0} diagnostics.`);
+      setPruneResult(
+        `Pruned ${res.metrics_pruned ?? 0} metrics, ${res.diagnostics_pruned ?? 0} diagnostics, ${res.scans_pruned ?? 0} scans, and ${res.security_records_pruned ?? 0} security records.`
+      );
     } catch (err: any) {
       alert(`Pruning failed: ${err.message || err}`);
     } finally {
@@ -142,7 +144,7 @@ export const SettingsPage: React.FC = () => {
 
             <div className="flex justify-between py-1 border-b border-cyber-border/50">
               <span className="text-cyber-subtext">NetScope Engine:</span>
-              <span className="text-cyber-cyan font-bold">v{health?.version || '1.4.0'}</span>
+              <span className="text-cyber-cyan font-bold">{health?.version ? `v${health.version}` : '—'}</span>
             </div>
 
             <div className="flex justify-between py-1 border-b border-cyber-border/50">
@@ -180,12 +182,16 @@ export const SettingsPage: React.FC = () => {
 
             <div className="flex justify-between py-1 border-b border-cyber-border/50">
               <span className="text-cyber-subtext">Telemetry Sampling:</span>
-              <span className="text-cyber-cyan">Every 1.0 Second (1Hz)</span>
+              <span className="text-cyber-cyan">
+                {settings?.telemetry_interval ? `Every ${settings.telemetry_interval}s` : '—'}
+              </span>
             </div>
 
             <div className="flex justify-between py-1">
               <span className="text-cyber-subtext">DB Connectivity:</span>
-              <span className="text-emerald-400 font-bold">Connected</span>
+              <span className={health ? (health.db_connected ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold') : 'text-cyber-subtext'}>
+                {health ? (health.db_connected ? 'Connected' : 'Disconnected') : 'Checking...'}
+              </span>
             </div>
 
             <div className="pt-2 border-t border-cyber-border/60 flex items-center justify-between">

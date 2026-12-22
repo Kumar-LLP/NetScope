@@ -156,7 +156,12 @@ class AnomalyDetector:
             )
 
         # 5. Sudden Appearance of Unknown / Untrusted Devices
-        unknown_devices = [d for d in devices if d.vendor == "Unknown" and not d.is_trusted and d.status == "online"]
+        unknown_devices = [
+            d for d in devices
+            if (not d.vendor or d.vendor in ("Unknown", "Generic Network Device"))
+            and not d.is_trusted
+            and d.status == "online"
+        ]
         if len(unknown_devices) >= 3:
             anomalies.append(
                 AnomalySchema(

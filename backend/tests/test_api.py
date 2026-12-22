@@ -1384,6 +1384,179 @@ def test_cli_sniffer_offline_pcap_and_hardened_sanitize():
             os.remove(tmp_pcap)
 
 
+@pytest.mark.asyncio
+async def test_regression_gateway_mac_exact_ip_boundary():
+    """Ensures get_gateway_mac('192.168.1.1') does not match '192.168.1.10' in ARP output."""
+    from unittest.mock import patch, MagicMock
+    from app.network.gateway import get_gateway_mac
+
+    fake_arp = MagicMock()
+    fake_arp.stdout = (
+        "  192.168.1.10          aa-bb-cc-dd-ee-10     dynamic\n"
+        "  192.168.1.100         aa-bb-cc-dd-ee-99     dynamic\n"
+        "  192.168.1.1           11-22-33-44-55-66     dynamic\n"
+    )
+    with patch("subprocess.run", return_value=fake_arp):
+        assert get_gateway_mac("192.168.1.1") == "11:22:33:44:55:66"
+        assert get_gateway_mac("192.168.1.2") is None
+
+
+def test_regression_anomaly_counts_generic_network_device():
+    """Ensures unrecognized OUI vendor ('Generic Network Device') is detected in unknown_device_cluster."""
+    from app.security.anomaly import AnomalyDetector
+    from app.schemas.network import DeviceSchema
+
+    det = AnomalyDetector()
+    devices = [
+        DeviceSchema(ip=f"192.168.1.{10 + i}", mac=f"AA:BB:CC:00:00:0{i}", vendor="Generic Network Device", status="online", is_trusted=False)
+        for i in range(3)
+    ]
+    found = det.detect_anomalies(
+        current_download_kbps=10.0,
+        current_upload_kbps=10.0,
+        current_latency_ms=15.0,
+        packet_loss_pct=0.0,
+        devices=devices,
+    )
+    assert any(a.anomaly_type == "unknown_device_cluster" for a in found)
+
+
+def test_regression_packet_window_stats_and_bpf_or():
+    """Verifies windowed status updates transport stats (TCP/UDP/ICMP/OTHER) and BPF OR filtering works."""
+    import time
+    import scapy.all as scapy
+    from app.network.packet_analysis import PacketAnalyzer
+
+    analyzer = PacketAnalyzer()
+    analyzer.session_id = "winreg01"
+    analyzer.is_capturing = True
+
+    old_icmp = scapy.IP(src="10.0.0.2", dst="10.0.0.1") / scapy.ICMP(type=8)
+    new_tcp = scapy.IP(src="10.0.0.2", dst="10.0.0.3") / scapy.TCP(sport=50000, dport=8080, flags="S")
+    new_udp = scapy.IP(src="10.0.0.2", dst="10.0.0.4") / scapy.UDP(sport=50001, dport=123)
+
+    analyzer.process_packet(old_icmp)
+    with analyzer._lock:
+        analyzer._recent_packets[-1].epoch_ts = time.time() - 120.0
+    analyzer.process_packet(new_tcp)
+    analyzer.process_packet(new_udp)
+
+    w_status = analyzer.get_status(window_seconds=30)
+    assert w_status.stats.total_packets == 2
+    assert w_status.stats.tcp_packets == 1
+    assert w_status.stats.udp_packets == 1
+    assert w_status.stats.icmp_packets == 0
+
+    # BPF OR filter must match second branch (port 8080)
+    or_analyzer = PacketAnalyzer()
+    or_analyzer.bpf_filter = "tcp port 80 or tcp port 8080"
+    assert or_analyzer.process_packet(new_tcp) is True
+    assert or_analyzer.stats.total_packets == 1
+    assert or_analyzer.process_packet(new_udp) is True
+    assert or_analyzer.stats.total_packets == 1  # UDP filtered out
+
+
+def test_regression_backup_uniqueness_and_traversal():
+    """Verifies consecutive backups in the same second don't collide and traversal is blocked."""
+    import tempfile
+    from pathlib import Path
+    from app.core.database import create_database_backup, restore_database_backup
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bdir = Path(tmp)
+        # Ensure source DB exists
+        b1 = create_database_backup(backup_dir=bdir)
+        b2 = create_database_backup(backup_dir=bdir)
+        assert b1["filename"] != b2["filename"]
+        assert Path(b1["path"]).exists()
+        assert Path(b2["path"]).exists()
+
+        for bad in ("..\\netscope.db", "sub/backup.db", "evil\x00.db", ".."):
+            with pytest.raises(ValueError):
+                restore_database_backup(bad, backup_dir=bdir)
+
+
+@pytest.mark.asyncio
+async def test_regression_history_cleanup_deletes_fk_children_first():
+    """Ensures /api/history/cleanup deletes old scans with ScanResultModel/PortDiagnosticModel children without FK crash."""
+    from datetime import datetime, timezone, timedelta
+    from sqlalchemy import select
+    from app.models.entities import NetworkScanModel, ScanResultModel, PortDiagnosticModel
+
+    old_ts = datetime.now(timezone.utc) - timedelta(days=90)
+    scan_id = "fkold001"
+    async with TestSessionLocal() as session:
+        session.add(NetworkScanModel(
+            id=scan_id,
+            scan_type="port_scan",
+            target_range="127.0.0.1:2 ports",
+            status="completed",
+            total_targets=2,
+            found_targets=1,
+            duration_seconds=0.5,
+            created_at=old_ts,
+        ))
+        await session.flush()
+        session.add(ScanResultModel(scan_id=scan_id, ip_address="127.0.0.1"))
+        session.add(PortDiagnosticModel(scan_id=scan_id, target_ip="127.0.0.1", port=80, state="open"))
+        await session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post("/api/history/cleanup?scans_retention_days=30")
+    assert res.status_code == 200
+    assert res.json()["scans_pruned"] >= 1
+
+    async with TestSessionLocal() as session:
+        chk = await session.execute(select(NetworkScanModel).where(NetworkScanModel.id == scan_id))
+        assert chk.scalars().first() is None
+
+
+@pytest.mark.asyncio
+async def test_regression_anomaly_thresholds_get_and_connectivity_duration():
+    """Verifies GET /api/security/anomalies/thresholds and connectivity benchmark_duration_ms."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        t_res = await ac.get("/api/security/anomalies/thresholds")
+        assert t_res.status_code == 200
+        t_data = t_res.json()
+        assert "traffic_spike_kbps" in t_data
+        assert "packet_loss_pct" in t_data
+        assert "latency_surge_ms" in t_data
+
+        c_res = await ac.post("/api/diagnostics/connectivity")
+        assert c_res.status_code == 200
+        c_data = c_res.json()
+        assert isinstance(c_data.get("benchmark_duration_ms"), (int, float))
+        assert c_data["benchmark_duration_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_regression_offline_pcap_preserves_packet_timestamp():
+    """Verifies inspect_pcap_bytes preserves captured packet timestamps instead of overwriting with now()."""
+    import tempfile
+    import os
+    import scapy.all as scapy
+    import scapy.utils as scapy_utils
+    from app.network.packet_analysis import PacketAnalyzer
+
+    fixed_ts = 1700000000.0  # 2023-11-14T22:13:20Z
+    pkt = scapy.Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") / scapy.IP(src="10.0.0.1", dst="10.0.0.2") / scapy.TCP(sport=1234, dport=80, flags="S")
+    pkt.time = fixed_ts
+
+    fd, tmp_pcap = tempfile.mkstemp(suffix=".pcap")
+    os.close(fd)
+    try:
+        scapy_utils.wrpcap(tmp_pcap, [pkt])
+        data = Path(tmp_pcap).read_bytes()
+        analyzer = PacketAnalyzer()
+        status = analyzer.inspect_pcap_bytes(data, filename="old.pcap")
+        assert status.stats.total_packets == 1
+        assert abs(status.recent_packets[0].epoch_ts - fixed_ts) < 1.0
+    finally:
+        if os.path.exists(tmp_pcap):
+            os.remove(tmp_pcap)
+
+
+
 
 
 

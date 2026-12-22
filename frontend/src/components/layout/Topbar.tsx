@@ -22,7 +22,7 @@ export const Topbar: React.FC<TopbarProps> = ({
 
   useEffect(() => {
     const updateTime = () => {
-      setTimeStr(new Date().toLocaleTimeString());
+      setTimeStr(new Date().toISOString().slice(11, 19));
     };
     updateTime();
     const timer = setInterval(updateTime, 1000);

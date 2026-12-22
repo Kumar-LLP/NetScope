@@ -599,8 +599,8 @@ class PacketAnalyzer:
 
         if pkt.haslayer(scapy.TCP):
             tcp_l = pkt.getlayer(scapy.TCP)
-            src_port = int(getattr(tcp_l, "sport", 0))
-            dst_port = int(getattr(tcp_l, "dport", 0))
+            src_port = int(getattr(tcp_l, "sport", 0) or 0)
+            dst_port = int(getattr(tcp_l, "dport", 0) or 0)
             tcp_flags = str(getattr(tcp_l, "flags", "")) or None
             tcp_flags_detail = self._decode_tcp_flags_dict(tcp_flags)
             seq_val = getattr(tcp_l, "seq", None)
@@ -623,7 +623,10 @@ class PacketAnalyzer:
                     qd_item = qd_list[0] if isinstance(qd_list, list) and qd_list else qd_list
                     if qd_item is not None:
                         dns_qname = _sanitize_qname(getattr(qd_item, "qname", None))
-                    raw_payload = bytes(dns_l)
+                    try:
+                        raw_payload = bytes(dns_l)
+                    except Exception:
+                        raw_payload = b""
             else:
                 if raw_payload:
                     tls_sni = _extract_tls_sni(raw_payload)
@@ -673,8 +676,8 @@ class PacketAnalyzer:
 
         if pkt.haslayer(scapy.UDP):
             udp_l = pkt.getlayer(scapy.UDP)
-            src_port = int(getattr(udp_l, "sport", 0))
-            dst_port = int(getattr(udp_l, "dport", 0))
+            src_port = int(getattr(udp_l, "sport", 0) or 0)
+            dst_port = int(getattr(udp_l, "dport", 0) or 0)
 
             if pkt.haslayer(scapy.DNS) or src_port == 53 or dst_port == 53:
                 app_proto = "DNS"
@@ -685,7 +688,10 @@ class PacketAnalyzer:
                     qd_item = qd_list[0] if isinstance(qd_list, list) and qd_list else qd_list
                     if qd_item is not None:
                         dns_qname = _sanitize_qname(getattr(qd_item, "qname", None))
-                    raw_payload = bytes(dns_l)
+                    try:
+                        raw_payload = bytes(dns_l)
+                    except Exception:
+                        raw_payload = b""
                 q_tag = f" {'resp' if dns_is_response else 'query'}" if dns_is_response is not None else ""
                 qname_tag = f" {dns_qname}" if dns_qname else ""
                 summary = f"DNS{q_tag}{qname_tag} ({src_ip}:{src_port} -> {dst_ip}:{dst_port})"
@@ -841,33 +847,68 @@ class PacketAnalyzer:
             "interface_name": iface_name,
         }
 
+    @staticmethod
+    def _matches_bpf_clause(clause: str, dissected: Dict[str, Any]) -> bool:
+        """Evaluates a single AND-conjunction BPF clause against dissected packet metadata."""
+        tokens = clause.replace("(", " ").replace(")", " ").split()
+        if not tokens:
+            return True
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            negated = False
+            if tok in ("not", "!"):
+                negated = True
+                i += 1
+                if i >= len(tokens):
+                    break
+                tok = tokens[i]
+            if tok in ("and", "&&"):
+                i += 1
+                continue
+
+            matched = True
+            if tok in ("tcp", "udp", "icmp", "icmp6", "arp"):
+                expected = "ICMP" if tok == "icmp6" else tok.upper()
+                matched = dissected["transport"] == expected
+            elif tok == "ip":
+                matched = dissected.get("ip_version") == 4
+            elif tok == "ip6":
+                matched = dissected.get("ip_version") == 6
+            elif tok in ("src", "dst") and i + 2 < len(tokens):
+                direction = tok
+                kind = tokens[i + 1]
+                val = tokens[i + 2]
+                i += 2
+                if kind == "port" and val.isdigit():
+                    port_num = int(val)
+                    matched = (dissected["src_port"] if direction == "src" else dissected["dst_port"]) == port_num
+                elif kind == "host":
+                    ip_val = dissected["src_ip"] if direction == "src" else dissected["dst_ip"]
+                    matched = ip_val.lower() == val.lower()
+            elif tok == "port" and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                target_port = int(tokens[i + 1])
+                i += 1
+                matched = dissected["src_port"] == target_port or dissected["dst_port"] == target_port
+            elif tok == "host" and i + 1 < len(tokens):
+                target_host = tokens[i + 1].lower()
+                i += 1
+                matched = dissected["src_ip"].lower() == target_host or dissected["dst_ip"].lower() == target_host
+
+            if negated:
+                matched = not matched
+            if not matched:
+                return False
+            i += 1
+        return True
+
     def _matches_filter(self, dissected: Dict[str, Any]) -> bool:
         """Evaluates parsed packet metadata against active protocol/BPF filter expression."""
         bpf = (self.bpf_filter or "").strip().lower()
         if bpf:
-            # Handle simple common BPF predicates reliably in Python too (used for raw socket fallback & tests)
-            tokens = bpf.replace("(", " ").replace(")", " ").split()
-            if "icmp" in tokens and dissected["transport"] != "ICMP":
-                return False
-            if "arp" in tokens and dissected["transport"] != "ARP":
-                return False
-            if "tcp" in tokens and "udp" not in tokens and dissected["transport"] != "TCP":
-                return False
-            if "udp" in tokens and "tcp" not in tokens and dissected["transport"] != "UDP":
-                return False
-            if "port" in tokens:
-                idx = tokens.index("port")
-                if idx + 1 < len(tokens) and tokens[idx + 1].isdigit():
-                    target_port = int(tokens[idx + 1])
-                    if dissected["src_port"] != target_port and dissected["dst_port"] != target_port:
-                        return False
-            if "host" in tokens:
-                idx = tokens.index("host")
-                if idx + 1 < len(tokens):
-                    target_host = tokens[idx + 1]
-                    if dissected["src_ip"].lower() != target_host and dissected["dst_ip"].lower() != target_host:
-                        return False
-            return True
+            # Split top-level OR branches (supports 'or' and '||')
+            branches = [b.strip() for b in re.split(r"\s+(?:or|\|\|)\s+", bpf) if b.strip()]
+            return any(self._matches_bpf_clause(branch, dissected) for branch in branches)
 
         active_filter = (self.protocol_filter or "ALL").upper()
         if active_filter == "ALL":
@@ -884,7 +925,7 @@ class PacketAnalyzer:
             return dissected["transport"] == active_filter
         return True
 
-    def process_packet(self, pkt: Any, bypass_stop: bool = False) -> bool:
+    def process_packet(self, pkt: Any, bypass_stop: bool = False, preserve_pkt_time: bool = False) -> bool:
         """
         Thread-safely dissects a Scapy packet, updates counters/flows/ring-buffers,
         and emits rate-limited live updates to connected WebSocket clients.
@@ -900,8 +941,16 @@ class PacketAnalyzer:
         if not self._matches_filter(dissected):
             return True
 
-        now_dt = datetime.now(timezone.utc)
-        now_epoch = time.time()
+        pkt_epoch: Optional[float] = None
+        if preserve_pkt_time:
+            raw_t = getattr(pkt, "time", None)
+            if raw_t is not None:
+                try:
+                    pkt_epoch = float(raw_t)
+                except (TypeError, ValueError):
+                    pkt_epoch = None
+        now_epoch = pkt_epoch if pkt_epoch is not None else time.time()
+        now_dt = datetime.fromtimestamp(now_epoch, tz=timezone.utc)
         now_iso = now_dt.isoformat()
         pkt_len = dissected["length"]
         transport = dissected["transport"]
@@ -1178,8 +1227,9 @@ class PacketAnalyzer:
             supported, backend, reason = self.detect_capture_capabilities()
             if not supported:
                 self.last_error = reason
-                self.capture_backend = "none"
-                self.session_status = "idle"
+                if self.capture_backend != "pcap_file":
+                    self.capture_backend = "none"
+                    self.session_status = "idle"
                 return self._build_status_locked((False, "none", reason), override_iface=clean_iface)
 
             self.session_id = str(uuid.uuid4())[:8]
@@ -1356,7 +1406,7 @@ class PacketAnalyzer:
             self._db_synced_final = True
 
         for pkt in loaded_pkts:
-            self.process_packet(pkt, bypass_stop=True)
+            self.process_packet(pkt, bypass_stop=True, preserve_pkt_time=True)
 
         return self.get_status(include_interfaces=False)
 
@@ -1388,13 +1438,28 @@ class PacketAnalyzer:
             note_msg = reason
 
         all_recent = list(self._recent_packets)
+        stats_copy = self.stats.model_copy(deep=True)
         if window_seconds is not None and window_seconds > 0:
             cutoff = time.time() - float(window_seconds)
             filtered_packets = [p for p in all_recent if p.epoch_ts >= cutoff]
             proto_dist: Dict[str, int] = {}
             conv_agg: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+            w_tcp = w_udp = w_icmp = w_dns = w_arp = w_other = w_bytes = 0
             for p in filtered_packets:
                 proto_dist[p.protocol] = proto_dist.get(p.protocol, 0) + 1
+                w_bytes += p.length
+                if p.transport == "TCP":
+                    w_tcp += 1
+                elif p.transport == "UDP":
+                    w_udp += 1
+                elif p.transport == "ICMP":
+                    w_icmp += 1
+                else:
+                    w_other += 1
+                    if p.transport == "ARP":
+                        w_arp += 1
+                if p.protocol == "DNS":
+                    w_dns += 1
                 ck = (p.src_ip, p.dst_ip, p.protocol)
                 if ck in conv_agg:
                     conv_agg[ck]["packets"] += 1
@@ -1412,13 +1477,21 @@ class PacketAnalyzer:
                     }
             top_convs = sorted(conv_agg.values(), key=lambda c: c["packets"], reverse=True)[:15]
             total_captured = len(filtered_packets)
+            stats_copy.total_packets = total_captured
+            stats_copy.total_bytes = w_bytes
+            stats_copy.tcp_packets = w_tcp
+            stats_copy.udp_packets = w_udp
+            stats_copy.icmp_packets = w_icmp
+            stats_copy.dns_packets = w_dns
+            stats_copy.arp_packets = w_arp
+            stats_copy.other_packets = w_other
+            stats_copy.protocols = proto_dist
         else:
             filtered_packets = all_recent[:150]
             proto_dist = dict(self.stats.protocols)
             top_convs = sorted(self._conversations.values(), key=lambda c: c["packets"], reverse=True)[:15]
             total_captured = self.stats.total_packets
 
-        stats_copy = self.stats.model_copy(deep=True)
         active_backend = self.capture_backend if self.capture_backend != "none" else detected_backend
 
         return PacketCaptureStatusResponse(

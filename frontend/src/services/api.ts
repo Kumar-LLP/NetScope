@@ -360,6 +360,12 @@ export const api = {
     return res.json();
   },
 
+  async getAnomalyThresholds(): Promise<AnomalyThresholds> {
+    const res = await fetch(`${API_BASE}/security/anomalies/thresholds`);
+    if (!res.ok) throw new Error('Failed to fetch anomaly thresholds');
+    return res.json();
+  },
+
   async tuneAnomalyThresholds(thresholds: AnomalyThresholds): Promise<{ status: string; thresholds: AnomalyThresholds }> {
     const q = new URLSearchParams();
     if (thresholds.traffic_spike_kbps) q.append('traffic_spike_kbps', thresholds.traffic_spike_kbps.toString());
@@ -466,13 +472,22 @@ export const api = {
     return res.json();
   },
 
-  async getLearningTopics(): Promise<{ topics: LearningTopic[]; categories: string[] }> {
+  async getLearningTopics(): Promise<LearningTopic[]> {
     const res = await fetch(`${API_BASE}/learning/topics`);
     if (!res.ok) throw new Error('Failed to fetch learning topics');
     return res.json();
   },
 
-  async cleanupHistory(retentionDays: number = 30): Promise<{ status: string; message: string; pruned: any }> {
+  async cleanupHistory(retentionDays: number = 30): Promise<{
+    status: string;
+    message: string;
+    cutoff_timestamp: string;
+    metrics_pruned: number;
+    diagnostics_pruned: number;
+    observations_pruned: number;
+    scans_pruned: number;
+    security_records_pruned: number;
+  }> {
     const res = await fetch(`${API_BASE}/history/cleanup?retention_days=${retentionDays}`, {
       method: 'POST'
     });

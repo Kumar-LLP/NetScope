@@ -79,8 +79,12 @@ export interface GatewayBaselineResponse {
 
 export interface DeviceDiscoverResponse {
   scan_id: string;
+  scanned_cidr?: string | null;
+  total_targets?: number;
+  total_scanned?: number;
   total_discovered: number;
   duration_seconds: number;
+  status?: string;
   devices: DiscoveredDevice[];
 }
 
@@ -163,7 +167,7 @@ export interface IPInfoResponse {
 
 export interface PortResult {
   port: number;
-  state: 'open' | 'closed' | 'filtered';
+  state: 'open' | 'closed' | 'filtered' | 'error' | 'not_scanned' | 'timed_out';
   service: string | null;
   banner: string | null;
   rtt_ms: number | null;
@@ -173,6 +177,9 @@ export interface PortScanResponse {
   target: string;
   total_scanned: number;
   open_count: number;
+  status?: string;
+  timed_out?: boolean;
+  elapsed_seconds?: number;
   results: PortResult[];
 }
 
@@ -427,10 +434,13 @@ export interface LearningTopic {
   id: string;
   title: string;
   category: string;
-  difficulty: 'beginner' | 'intermediate' | 'advanced';
+  difficulty?: 'beginner' | 'intermediate' | 'advanced';
   summary: string;
   explanation: string;
-  key_takeaways: string[];
+  how_netscope_measures?: string;
+  current_value?: string | null;
+  recommended_reading?: string | null;
+  key_takeaways?: string[];
   live_metric_key?: string | null;
 }
 

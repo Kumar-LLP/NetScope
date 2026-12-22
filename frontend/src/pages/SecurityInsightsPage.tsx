@@ -42,11 +42,23 @@ export const SecurityInsightsPage: React.FC = () => {
   const [customMacInput, setCustomMacInput] = useState<string>('');
   const [showCustomMac, setShowCustomMac] = useState<boolean>(false);
 
-  // Threshold Tuning Modal
+  // Threshold Tuning Modal (initialized from backend on load/open)
   const [showTuneModal, setShowTuneModal] = useState<boolean>(false);
-  const [trafficSpikeKbps, setTrafficSpikeKbps] = useState<number>(5000);
-  const [packetLossPct, setPacketLossPct] = useState<number>(10);
-  const [latencySurgeMs, setLatencySurgeMs] = useState<number>(100);
+  const [trafficSpikeKbps, setTrafficSpikeKbps] = useState<number>(50000);
+  const [packetLossPct, setPacketLossPct] = useState<number>(40);
+  const [latencySurgeMs, setLatencySurgeMs] = useState<number>(300);
+
+  const openTuneModal = async () => {
+    try {
+      const current = await api.getAnomalyThresholds();
+      if (current.traffic_spike_kbps != null) setTrafficSpikeKbps(current.traffic_spike_kbps);
+      if (current.packet_loss_pct != null) setPacketLossPct(current.packet_loss_pct);
+      if (current.latency_surge_ms != null) setLatencySurgeMs(current.latency_surge_ms);
+    } catch {
+      // fall back to current state
+    }
+    setShowTuneModal(true);
+  };
 
   const downloadBlob = (blob: Blob, filename: string) => {
     const url = window.URL.createObjectURL(blob);
@@ -543,7 +555,7 @@ export const SecurityInsightsPage: React.FC = () => {
 
           <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={() => setShowTuneModal(true)}
+              onClick={openTuneModal}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyber-surface border border-cyber-border hover:border-cyber-subtext text-xs text-cyber-text font-medium transition-colors"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />

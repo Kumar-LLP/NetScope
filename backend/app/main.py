@@ -61,10 +61,10 @@ async def lifespan(app: FastAPI):
                 try:
                     data = json.loads(th_row.value)
                     anomaly_detector.tune_thresholds(**data)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as e:
+                    logger.warning(f"Failed to parse saved anomaly thresholds on startup: {e}")
+    except Exception as e:
+        logger.warning(f"Startup device/settings cache hydration failed: {e}", exc_info=True)
 
     # Log startup packet capture privilege diagnostic cleanly without crashing
     from app.network.packet_analysis import packet_analyzer

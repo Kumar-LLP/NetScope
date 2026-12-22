@@ -78,7 +78,7 @@ def run_ping(target: str, count: int = 4, timeout_ms: int = 1000) -> PingRespons
         if loss_match:
             sent = int(loss_match.group(1))
             received = int(loss_match.group(2))
-            loss_pct = round(((sent - received) / sent) * 100.0, 1)
+            loss_pct = round(((sent - received) / sent) * 100.0, 1) if sent > 0 else 100.0
 
         rtt_match = re.search(r"rtt min/avg/max/mdev\s*=\s*([\d\.]+)/([\d\.]+)/([\d\.]+)", raw_output)
         if rtt_match:
@@ -227,10 +227,17 @@ def run_traceroute(target: str, max_hops: int = 15, timeout_ms: int = 1500) -> T
                 hops.append(TracerouteHop(hop=hop_num, timed_out=True))
             else:
                 ip_match = re.search(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", rest)
-                ip_addr = ip_match.group(1) if ip_match else None
+                if ip_match:
+                    ip_addr = ip_match.group(1)
+                else:
+                    ipv6_match = re.search(r"([0-9a-fA-F:]{2,}(?::[0-9a-fA-F]*)+)", rest)
+                    ip_addr = ipv6_match.group(1) if ipv6_match else None
 
-                ms_match = re.search(r"(\d+)\s*ms", rest)
-                rtt = float(ms_match.group(1)) if ms_match else None
+                if re.search(r"<\s*1\s*ms", rest):
+                    rtt = 0.5
+                else:
+                    ms_match = re.search(r"([\d\.]+)\s*ms", rest)
+                    rtt = float(ms_match.group(1)) if ms_match else None
 
                 hops.append(
                     TracerouteHop(
@@ -350,6 +357,7 @@ def run_connectivity_test() -> Dict[str, Any]:
     )
 
     results: Dict[str, Any] = {}
+    bench_start = time.perf_counter()
     gw_ip = get_default_gateway()
 
     # Tier 1: Local Loopback
@@ -417,4 +425,5 @@ def run_connectivity_test() -> Dict[str, Any]:
 
     results["verdict"] = verdict
     results["summary"] = summary
+    results["benchmark_duration_ms"] = round((time.perf_counter() - bench_start) * 1000, 1)
     return results

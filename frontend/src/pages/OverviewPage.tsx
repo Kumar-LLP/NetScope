@@ -97,7 +97,7 @@ export const OverviewPage: React.FC = () => {
 
           <StatCard
             title="Active Gateway"
-            value={overview?.default_gateway || '192.168.1.1'}
+            value={overview?.default_gateway || 'Unavailable'}
             subtitle={overview?.gateway_mac ? `MAC: ${overview.gateway_mac}` : 'Gateway Router'}
             icon={Router}
             variant="blue"
@@ -105,16 +105,31 @@ export const OverviewPage: React.FC = () => {
 
           <StatCard
             title="Latency & Jitter"
-            value={telemetry?.ping_ms !== undefined && telemetry?.ping_ms !== null ? telemetry.ping_ms : (overview?.current_latency_ms || 14)}
-            unit="ms"
-            subtitle={overview?.jitter_ms ? `Jitter: ${overview.jitter_ms} ms • Loss: ${overview.packet_loss_pct}%` : "RTT to Gateway / DNS"}
+            value={
+              telemetry?.ping_ms !== undefined && telemetry?.ping_ms !== null
+                ? telemetry.ping_ms
+                : overview?.current_latency_ms !== undefined && overview?.current_latency_ms !== null
+                ? overview.current_latency_ms
+                : 'N/A'
+            }
+            unit={
+              (telemetry?.ping_ms !== undefined && telemetry?.ping_ms !== null) ||
+              (overview?.current_latency_ms !== undefined && overview?.current_latency_ms !== null)
+                ? 'ms'
+                : undefined
+            }
+            subtitle={
+              overview?.jitter_ms != null
+                ? `Jitter: ${overview.jitter_ms} ms • Loss: ${overview.packet_loss_pct ?? 0}%`
+                : `Loss: ${overview?.packet_loss_pct ?? 0}%`
+            }
             icon={Activity}
             variant="cyan"
           />
 
           <StatCard
             title="Connected LAN Devices"
-            value={overview?.connected_devices_count || 1}
+            value={overview?.connected_devices_count ?? 0}
             subtitle={overview?.total_outages ? `Outages: ${overview.total_outages} logged` : "Subnet Device Inventory"}
             icon={Cpu}
             variant="purple"
@@ -211,21 +226,21 @@ export const OverviewPage: React.FC = () => {
             <div className="flex justify-between py-1.5 border-b border-cyber-border/60">
               <span className="text-cyber-subtext">Subnet & CIDR</span>
               <span className="font-mono text-cyber-text">
-                {overview?.cidr || '192.168.1.0/24'}
+                {overview?.cidr || 'N/A'}
               </span>
             </div>
 
             <div className="flex justify-between py-1.5 border-b border-cyber-border/60">
               <span className="text-cyber-subtext">Public External IP</span>
               <span className="font-mono text-emerald-400 font-medium">
-                {overview?.public_ip || 'Resolving...'}
+                {overview?.public_ip || 'Unavailable'}
               </span>
             </div>
 
             <div className="flex justify-between py-1.5 border-b border-cyber-border/60">
               <span className="text-cyber-subtext">DNS Nameservers</span>
               <span className="font-mono text-cyber-text">
-                {overview?.dns_servers.join(', ') || '1.1.1.1'}
+                {overview?.dns_servers?.length ? overview.dns_servers.join(', ') : 'None detected'}
               </span>
             </div>
 
@@ -245,10 +260,21 @@ export const OverviewPage: React.FC = () => {
 
             <div className="flex justify-between py-1.5">
               <span className="text-cyber-subtext">Internet Uplink</span>
-              <span className="font-medium text-emerald-400 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                Verified Online
-              </span>
+              {overview ? (
+                overview.internet_connected ? (
+                  <span className="font-medium text-emerald-400 flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    Verified Online
+                  </span>
+                ) : (
+                  <span className="font-medium text-rose-400 flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-rose-400" />
+                    Offline / Unreachable
+                  </span>
+                )
+              ) : (
+                <span className="font-medium text-cyber-subtext">Checking...</span>
+              )}
             </div>
           </div>
         </div>

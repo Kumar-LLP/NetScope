@@ -97,9 +97,11 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({ isOpen, onClose 
       setLoading(true);
       api.getLearningTopics()
         .then((res) => {
-          if (res.topics && res.topics.length > 0) {
-            setTopics(res.topics);
-            setCategories(['All', ...(res.categories || [])]);
+          const list = Array.isArray(res) ? res : [];
+          if (list.length > 0) {
+            setTopics(list);
+            const uniqueCategories = Array.from(new Set(list.map((t) => t.category).filter(Boolean)));
+            setCategories(['All', ...uniqueCategories]);
           }
         })
         .catch((err) => {
@@ -183,13 +185,25 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({ isOpen, onClose 
                       <span className="text-[10px] font-mono text-cyber-subtext uppercase">{topic.category}</span>
                     </div>
                   </div>
-                  <span className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${getDifficultyColor(topic.difficulty)}`}>
-                    {topic.difficulty}
-                  </span>
+                  {topic.difficulty && (
+                    <span className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${getDifficultyColor(topic.difficulty)}`}>
+                      {topic.difficulty}
+                    </span>
+                  )}
                 </div>
 
                 <p className="text-xs font-medium text-cyber-cyan">{topic.summary}</p>
                 <p className="text-xs text-cyber-subtext leading-relaxed">{topic.explanation}</p>
+
+                {topic.how_netscope_measures && (
+                  <div className="bg-cyber-surface/60 rounded-lg p-2.5 border border-cyber-border/60">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3 text-cyber-cyan" />
+                      How NetScope Measures This
+                    </div>
+                    <p className="text-xs text-cyber-subtext leading-relaxed">{topic.how_netscope_measures}</p>
+                  </div>
+                )}
 
                 {topic.key_takeaways && topic.key_takeaways.length > 0 && (
                   <div className="bg-cyber-surface/60 rounded-lg p-2.5 border border-cyber-border/60">
@@ -208,7 +222,22 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({ isOpen, onClose 
                   </div>
                 )}
 
-                {topic.live_metric_key && (
+                {topic.current_value && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400 pt-1 border-t border-cyber-border/40">
+                    <span className="text-cyber-subtext">Live Value:</span>
+                    <span className="text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-800/40">
+                      {topic.current_value}
+                    </span>
+                  </div>
+                )}
+
+                {topic.recommended_reading && (
+                  <div className="text-[10px] font-mono text-slate-500 pt-1 border-t border-cyber-border/30">
+                    Reference: {topic.recommended_reading}
+                  </div>
+                )}
+
+                {!topic.current_value && topic.live_metric_key && (
                   <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 pt-1 border-t border-cyber-border/40">
                     <span className="text-cyber-subtext">Monitored in NetScope:</span>
                     <span className="text-cyber-cyan bg-cyan-950/40 px-2 py-0.5 rounded border border-cyan-800/40">

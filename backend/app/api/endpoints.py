@@ -166,7 +166,7 @@ async def select_interface_for_monitoring(payload: SelectInterfaceRequest):
     return {"status": "ok", "selected_interface": target_iface.name}
 
 @router.get("/network/overview", response_model=OverviewResponse)
-async def get_overview():
+async def get_overview(db: AsyncSession = Depends(get_db)):
     """Returns genuine network overview measurements: ICMP latency, loss, IPs, and health score."""
     interfaces = get_network_interfaces()
     active_ip = get_active_interface_ip()
@@ -181,9 +181,9 @@ async def get_overview():
     if active_ip and mask:
         cidr, _ = calculate_cidr(active_ip, mask)
 
-    gw = get_default_gateway()
-    gw_mac = get_gateway_mac(gw) if gw else None
-    dns_list = get_dns_servers()
+    gw = await asyncio.to_thread(get_default_gateway)
+    gw_mac = await asyncio.to_thread(get_gateway_mac, gw) if gw else None
+    dns_list = await asyncio.to_thread(get_dns_servers)
     pub_ip = await get_public_ip()
 
     # Genuine connectivity & latency checks offloaded to thread pool to prevent blocking async event loop
@@ -199,6 +199,15 @@ async def get_overview():
     if traffic_monitor.latest_telemetry:
         down_kbps = round(traffic_monitor.latest_telemetry.bandwidth.download_bytes_per_sec / 1024.0, 1)
         up_kbps = round(traffic_monitor.latest_telemetry.bandwidth.upload_bytes_per_sec / 1024.0, 1)
+
+    device_count = len(_cached_devices)
+    if device_count == 0:
+        from sqlalchemy import func
+        try:
+            cnt_res = await db.execute(select(func.count(NetworkDeviceModel.id)))
+            device_count = int(cnt_res.scalar() or 0)
+        except Exception:
+            device_count = 0
 
     return OverviewResponse(
         active_interface=iface_name,
@@ -217,7 +226,7 @@ async def get_overview():
         download_kbps=down_kbps,
         upload_kbps=up_kbps,
         health_score=health,
-        connected_devices_count=len(_cached_devices),
+        connected_devices_count=device_count,
         jitter_ms=jitter,
         peak_download_kbps=round(traffic_monitor.peak_download_bytes_sec / 1024.0, 1),
         peak_upload_kbps=round(traffic_monitor.peak_upload_bytes_sec / 1024.0, 1),
@@ -277,7 +286,7 @@ async def run_discovery(payload: DeviceDiscoverRequest, db: AsyncSession = Depen
         scan_record = NetworkScanModel(
             id=result.scan_id,
             scan_type="device_discovery",
-            target_range=payload.cidr or "auto-detected",
+            target_range=payload.cidr or result.scanned_cidr or "auto-detected",
             status=result.status,
             total_targets=result.total_targets,
             found_targets=result.total_discovered,
@@ -291,7 +300,7 @@ async def run_discovery(payload: DeviceDiscoverRequest, db: AsyncSession = Depen
         # Reconcile offline devices ONLY if the discovery scan completed fully across the target subnet.
         # Partial, timed-out, stopped, or failed sweeps must NEVER incorrectly mark devices offline.
         scanned_net = None
-        target_subnet_str = payload.cidr
+        target_subnet_str = payload.cidr or result.scanned_cidr
         if target_subnet_str:
             try:
                 scanned_net = ipaddress.ip_network(target_subnet_str, strict=False)
@@ -330,6 +339,8 @@ async def run_discovery(payload: DeviceDiscoverRequest, db: AsyncSession = Depen
                 existing.last_seen = now
                 existing.status = dev.status
                 existing.ip_address = dev.ip  # Handle DHCP IP reassignments seamlessly
+                existing.is_gateway = dev.is_gateway
+                existing.is_local_host = dev.is_local_host
                 if dev.mac:
                     existing.mac_address = dev.mac.strip().upper()
                 if dev.hostname:
@@ -435,7 +446,7 @@ async def update_device_details(
     await db.commit()
     await db.refresh(dev)
 
-    return DeviceSchema(
+    updated_schema = DeviceSchema(
         id=dev.id,
         ip=dev.ip_address,
         mac=dev.mac_address,
@@ -451,6 +462,13 @@ async def update_device_details(
         first_seen=dev.first_seen,
         last_seen=dev.last_seen
     )
+    # Keep in-memory device cache synchronized
+    for idx, cached in enumerate(_cached_devices):
+        if cached.id == dev.id:
+            _cached_devices[idx] = updated_schema
+            break
+
+    return updated_schema
 
 @router.post("/devices/scan/stop")
 async def stop_running_discovery():
@@ -1152,6 +1170,7 @@ async def list_security_findings(db: AsyncSession = Depends(get_db)):
 async def get_security_findings_history(
     status: Optional[str] = Query(default=None, description="Filter by status: active, acknowledged, resolved"),
     severity: Optional[str] = Query(default=None, description="Filter by severity: critical, high, medium, low, info"),
+    limit: int = Query(default=200, ge=1, le=500, description="Maximum findings to return"),
     db: AsyncSession = Depends(get_db)
 ):
     """Returns persistent security audit findings history with optional status and severity filtering."""
@@ -1161,7 +1180,7 @@ async def get_security_findings_history(
     if severity:
         query = query.where(SecurityFindingModel.severity == severity)
 
-    res = await db.execute(query)
+    res = await db.execute(query.limit(limit))
     findings = res.scalars().all()
     return [
         SecurityFindingSchema(
@@ -1195,7 +1214,7 @@ async def acknowledge_security_finding(finding_id: int, db: AsyncSession = Depen
     finding.status = "acknowledged"
     finding.acknowledged_at = datetime.now(timezone.utc)
     await db.commit()
-    return {"status": "ok", "message": f"Finding {finding_id} marked as acknowledged."}
+    return {"status": "ok", "finding_id": finding_id, "message": f"Finding {finding_id} marked as acknowledged."}
 
 @router.post("/security/findings/{finding_id}/resolve")
 async def resolve_security_finding(finding_id: int, db: AsyncSession = Depends(get_db)):
@@ -1208,7 +1227,7 @@ async def resolve_security_finding(finding_id: int, db: AsyncSession = Depends(g
     finding.status = "resolved"
     finding.resolved_at = datetime.now(timezone.utc)
     await db.commit()
-    return {"status": "ok", "message": f"Finding {finding_id} marked as resolved."}
+    return {"status": "ok", "finding_id": finding_id, "message": f"Finding {finding_id} marked as resolved."}
 
 # =========================================================================
 # REPORT EXPORTS (CSV & JSON)
@@ -1665,12 +1684,35 @@ async def evaluate_network_anomalies(db: AsyncSession = Depends(get_db)):
         m_row.value.upper() != gw_mac.upper()
     )
 
+    eval_devices = _cached_devices
+    if not eval_devices:
+        db_dev_res = await db.execute(select(NetworkDeviceModel))
+        eval_devices = [
+            DeviceSchema(
+                id=d.id,
+                ip=d.ip_address,
+                mac=d.mac_address,
+                vendor=d.vendor or "Unknown",
+                hostname=d.hostname,
+                custom_name=d.custom_name,
+                notes=d.notes,
+                category=d.category or "workstation",
+                is_trusted=d.is_trusted,
+                is_gateway=d.is_gateway,
+                is_local_host=d.is_local_host,
+                status=d.status,
+                first_seen=d.first_seen,
+                last_seen=d.last_seen
+            )
+            for d in db_dev_res.scalars().all()
+        ]
+
     detected = anomaly_detector.detect_anomalies(
         current_download_kbps=down_kbps,
         current_upload_kbps=up_kbps,
         current_latency_ms=icmp_lat,
         packet_loss_pct=loss_pct,
-        devices=_cached_devices,
+        devices=eval_devices,
         gateway_mac_changed=gw_changed,
         gateway_ip=gw_ip,
         current_gw_mac=gw_mac,
@@ -1718,14 +1760,23 @@ async def evaluate_network_anomalies(db: AsyncSession = Depends(get_db)):
     return detected
 
 @router.get("/security/anomalies", response_model=List[AnomalySchema])
-async def list_active_anomalies(db: AsyncSession = Depends(get_db)):
+async def list_active_anomalies(
+    limit: int = Query(default=50, ge=1, le=500),
+    db: AsyncSession = Depends(get_db)
+):
     """Returns active, unresolved network anomalies from persistent database."""
     res = await db.execute(
         select(NetworkAnomalyModel)
         .where(NetworkAnomalyModel.status.in_(["active", "investigating"]))
         .order_by(desc(NetworkAnomalyModel.detected_at))
+        .limit(limit)
     )
     return res.scalars().all()
+
+@router.get("/security/anomalies/thresholds")
+async def get_anomaly_thresholds():
+    """Returns currently active anomaly detection threshold values."""
+    return anomaly_detector.get_thresholds()
 
 @router.get("/security/anomalies/history", response_model=List[AnomalySchema])
 async def list_anomaly_history(
@@ -1908,6 +1959,9 @@ async def cleanup_historical_records(
         del_metrics = await db.execute(delete(NetworkMetricModel).where(NetworkMetricModel.timestamp < metrics_cutoff))
         del_pings = await db.execute(delete(PingResultModel).where(PingResultModel.created_at < diag_cutoff))
         del_dns = await db.execute(delete(DNSResultModel).where(DNSResultModel.created_at < diag_cutoff))
+        old_scan_ids = select(NetworkScanModel.id).where(NetworkScanModel.created_at < scans_cutoff)
+        await db.execute(delete(ScanResultModel).where(ScanResultModel.scan_id.in_(old_scan_ids)))
+        await db.execute(delete(PortDiagnosticModel).where(PortDiagnosticModel.scan_id.in_(old_scan_ids)))
         del_obs = await db.execute(delete(DeviceObservationModel).where(DeviceObservationModel.timestamp < scans_cutoff))
         del_scans = await db.execute(delete(NetworkScanModel).where(NetworkScanModel.created_at < scans_cutoff))
         del_findings = await db.execute(
@@ -1939,7 +1993,7 @@ async def cleanup_historical_records(
             "diagnostics_pruned": (del_pings.rowcount if hasattr(del_pings, "rowcount") else 0) + (del_dns.rowcount if hasattr(del_dns, "rowcount") else 0) + (del_tracers.rowcount if hasattr(del_tracers, "rowcount") else 0),
             "observations_pruned": del_obs.rowcount if hasattr(del_obs, "rowcount") else 0,
             "scans_pruned": del_scans.rowcount if hasattr(del_scans, "rowcount") else 0,
-            "security_records_pruned": (del_findings.rowcount if hasattr(del_findings, "rowcount") else 0) + (del_anomalies.rowcount if hasattr(del_anomalies, "rowcount") else 0),
+            "security_records_pruned": (del_findings.rowcount if hasattr(del_findings, "rowcount") else 0) + (del_anomalies.rowcount if hasattr(del_anomalies, "rowcount") else 0) + (del_intel.rowcount if hasattr(del_intel, "rowcount") else 0),
             "retention_policy": {
                 "metrics_days": m_days,
                 "diagnostics_days": d_days,

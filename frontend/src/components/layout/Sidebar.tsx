@@ -48,7 +48,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center gap-1.5">
             <span className="font-bold text-lg text-cyber-text tracking-wide">NetScope</span>
             <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/60 font-semibold">
-              v1.3.0
+              v2.1.0
             </span>
           </div>
           <p className="text-[11px] text-cyber-subtext font-mono truncate">NOC & Threat Intelligence</p>
@@ -94,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span>Engine Status</span>
           <span className="text-emerald-400 flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />
-            Active 1Hz
+            Active
           </span>
         </div>
       </div>

@@ -292,7 +292,7 @@ async def discover_devices(
     # Validate target network or resolve active default interface
     if not target_cidr:
         interfaces = get_network_interfaces()
-        def_iface = next((i for i in interfaces if i.is_default and i.ip_address and i.is_up), None)
+        def_iface = next((i for i in interfaces if i.is_default and i.ip_address and i.is_up and not i.ip_address.startswith("127.")), None)
         if def_iface and def_iface.ip_address:
             target_cidr, _ = calculate_cidr(def_iface.ip_address, def_iface.netmask)
         else:
@@ -340,32 +340,43 @@ async def discover_devices(
     initial_arp = get_arp_table(target_network=network)
     semaphore = asyncio.Semaphore(50)
 
+    alive_ips: Dict[str, Optional[float]] = {}
+
     async def sem_probe(host_ip: str):
         if session.cancel_event.is_set():
             return host_ip, None
         async with semaphore:
             rtt = await async_probe_host(host_ip, session.cancel_event)
             session.scanned_hosts += 1
+            if rtt is not None:
+                alive_ips[host_ip] = rtt
             return host_ip, rtt
 
-    probe_tasks = [sem_probe(str(h)) for h in all_hosts]
+    probe_tasks = [asyncio.create_task(sem_probe(str(h))) for h in all_hosts]
     probe_results = []
 
     try:
-        probe_results = await asyncio.wait_for(
-            asyncio.gather(*probe_tasks, return_exceptions=True),
-            timeout=float(timeout_seconds)
-        )
-        if session.cancel_event.is_set():
+        done, pending = await asyncio.wait(probe_tasks, timeout=float(timeout_seconds))
+        if pending:
+            session.status = "timed_out"
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        elif session.cancel_event.is_set():
             session.status = "stopped"
         else:
             session.status = "completed"
-    except asyncio.TimeoutError:
-        session.status = "timed_out"
-    finally:
-        pass
+        for t in done:
+            try:
+                probe_results.append(t.result())
+            except Exception:
+                pass
+    except asyncio.CancelledError:
+        session.status = "stopped"
+        for t in probe_tasks:
+            t.cancel()
+        raise
 
-    alive_ips: Dict[str, Optional[float]] = {}
     for res in probe_results:
         if isinstance(res, tuple):
             ip_str, rtt = res
@@ -472,6 +483,7 @@ async def discover_devices(
     duration = round(time.perf_counter() - start_time, 2)
     return DeviceDiscoverResponse(
         scan_id=scan_id,
+        scanned_cidr=str(network),
         total_targets=session.total_hosts,
         total_scanned=session.scanned_hosts,
         total_discovered=len(devices),

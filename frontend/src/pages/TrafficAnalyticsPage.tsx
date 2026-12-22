@@ -291,7 +291,7 @@ export const TrafficAnalyticsPage: React.FC = () => {
   const handleExportHistory = async (format: 'json' | 'csv') => {
     try {
       const blob = await api.exportHistory(format);
-      downloadBlob(blob, `netscope_metrics_history_${Date.now()}.${format}`);
+      downloadBlob(blob, `netscope_scan_history_${Date.now()}.${format}`);
     } catch (err: any) {
       alert(`Export failed: ${err.message || err}`);
     }
@@ -632,14 +632,10 @@ export const TrafficAnalyticsPage: React.FC = () => {
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           {['TCP', 'UDP', 'ICMP', 'DNS', 'OTHER'].map((proto) => {
             const count =
-              windowSeconds && packetStatus?.protocol_distribution
-                ? packetStatus.protocol_distribution[proto] ?? 0
-                : (packetStatus?.stats as Record<string, any> | undefined)?.[`${proto.toLowerCase()}_packets`] ??
-                  packetStatus?.protocol_distribution?.[proto] ??
-                  0;
-            const total = windowSeconds
-              ? (packetStatus?.total_captured ?? 0)
-              : (packetStatus?.stats?.total_packets ?? packetStatus?.total_captured ?? 0);
+              (packetStatus?.stats as Record<string, any> | undefined)?.[`${proto.toLowerCase()}_packets`] ??
+              packetStatus?.protocol_distribution?.[proto] ??
+              0;
+            const total = packetStatus?.stats?.total_packets ?? packetStatus?.total_captured ?? 0;
             const pct = total > 0 ? ((count / total) * 100).toFixed(1) : '0';
             return (
               <div key={proto} className="bg-cyber-surface border border-cyber-border/70 rounded-lg p-3 text-center">

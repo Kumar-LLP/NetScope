@@ -214,6 +214,15 @@ export const PortDiagnosticsPage: React.FC<PortDiagnosticsPageProps> = ({
       {/* Results Section */}
       {scanResult && (
         <div className="space-y-4">
+          {(scanResult.timed_out || scanResult.status === 'partial') && (
+            <div className="p-3 rounded-lg bg-amber-950/20 border border-amber-700/50 text-xs text-amber-300 flex items-center gap-2 font-mono">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                Scan status: <strong>{(scanResult.status || 'partial').toUpperCase()}</strong> — The scan hit its deadline before finishing all ports. Unfinished ports are marked TIMED OUT / NOT SCANNED rather than closed.
+              </span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-cyber-card border border-cyber-border rounded-xl p-4">
               <span className="text-[10px] font-mono text-cyber-subtext uppercase">Target Scanned</span>
@@ -259,6 +268,12 @@ export const PortDiagnosticsPage: React.FC<PortDiagnosticsPageProps> = ({
                           <Badge variant="emerald" pulse>OPEN</Badge>
                         ) : r.state === 'filtered' ? (
                           <Badge variant="amber">FILTERED</Badge>
+                        ) : r.state === 'timed_out' ? (
+                          <Badge variant="rose">TIMED OUT</Badge>
+                        ) : r.state === 'not_scanned' ? (
+                          <Badge variant="gray">NOT SCANNED</Badge>
+                        ) : r.state === 'error' ? (
+                          <Badge variant="rose">ERROR</Badge>
                         ) : (
                           <Badge variant="gray">CLOSED</Badge>
                         )}

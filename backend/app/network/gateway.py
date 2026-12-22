@@ -61,9 +61,10 @@ def get_gateway_mac(gateway_ip: Optional[str]) -> Optional[str]:
             text=True,
             timeout=3
         )
+        ip_pattern = re.compile(rf"(?<![\d.]){re.escape(gateway_ip)}(?![\d.])")
         for line in res.stdout.splitlines():
             line = line.strip()
-            if gateway_ip in line:
+            if ip_pattern.search(line):
                 mac_match = re.search(r"([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})", line)
                 if mac_match:
                     return mac_match.group(0).replace("-", ":").upper()

@@ -79,12 +79,18 @@ class AlertManager:
             msg["From"] = user or f"netscope@localhost"
             msg["To"] = recipient
 
-            with smtplib.SMTP(host, port, timeout=5.0) as server:
-                if port == 587:
-                    server.starttls()
-                if user and password:
-                    server.login(user, password)
-                server.send_message(msg)
+            if port == 465:
+                with smtplib.SMTP_SSL(host, port, timeout=5.0) as server:
+                    if user and password:
+                        server.login(user, password)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(host, port, timeout=5.0) as server:
+                    if port == 587:
+                        server.starttls()
+                    if user and password:
+                        server.login(user, password)
+                    server.send_message(msg)
             return True
         except Exception as e:
             logger.warning(f"SMTP dispatch failed: {e}")

@@ -78,6 +78,7 @@ class DeviceUpdateRequest(BaseModel):
 
 class DeviceDiscoverResponse(BaseModel):
     scan_id: str
+    scanned_cidr: Optional[str] = None
     total_targets: int = 0
     total_scanned: int = 0
     total_discovered: int

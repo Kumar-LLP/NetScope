@@ -67,6 +67,15 @@ async def init_db():
         logger.error(f"Critical error during authoritative database migration: {e}")
         raise RuntimeError(f"Database initialization failed: {e}") from e
 
+def _resolve_sqlite_path() -> Path:
+    """Extracts filesystem path from SYNC_DATABASE_URL, stripping any URI query string."""
+    raw = settings.SYNC_DATABASE_URL
+    if "sqlite:///" in raw:
+        raw = raw.split("sqlite:///", 1)[1]
+    raw = raw.split("?", 1)[0]
+    return Path(raw)
+
+
 def create_database_backup(backup_dir: Optional[Path] = None) -> Dict[str, Any]:
     """
     Creates an atomic online snapshot of the SQLite database using sqlite3.backup().
@@ -76,12 +85,16 @@ def create_database_backup(backup_dir: Optional[Path] = None) -> Dict[str, Any]:
         backup_dir = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     backup_filename = f"netscope_backup_{timestamp}.db"
     backup_path = backup_dir / backup_filename
+    counter = 1
+    while backup_path.exists():
+        backup_filename = f"netscope_backup_{timestamp}_{counter}.db"
+        backup_path = backup_dir / backup_filename
+        counter += 1
 
-    raw_db_path = settings.SYNC_DATABASE_URL.replace("sqlite:///", "")
-    source_db_file = Path(raw_db_path)
+    source_db_file = _resolve_sqlite_path()
 
     if not source_db_file.exists():
         raise FileNotFoundError(f"Source database file '{source_db_file}' does not exist.")
@@ -108,14 +121,24 @@ def restore_database_backup(backup_filename: str, backup_dir: Optional[Path] = N
     Enforces strict path traversal defenses, SQLite file header validation, and integrity checks.
     """
     clean_name = backup_filename.strip()
-    if ".." in clean_name or "/" in clean_name or "\\" in clean_name:
+    if (
+        not clean_name
+        or ".." in clean_name
+        or "/" in clean_name
+        or "\\" in clean_name
+        or "\x00" in clean_name
+        or Path(clean_name).name != clean_name
+    ):
         raise ValueError("Invalid backup filename. Path traversal characters not permitted.")
     if not clean_name.endswith(".db"):
         raise ValueError("Backup file must have a .db extension.")
 
     if backup_dir is None:
         backup_dir = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
-    backup_path = backup_dir / clean_name
+    resolved_dir = backup_dir.resolve()
+    backup_path = (backup_dir / clean_name).resolve()
+    if backup_path.parent != resolved_dir:
+        raise ValueError("Invalid backup filename. Resolved path escapes backup directory.")
 
     if not backup_path.exists():
         raise FileNotFoundError(f"Backup file '{clean_name}' not found.")
@@ -133,8 +156,7 @@ def restore_database_backup(backup_filename: str, backup_dir: Optional[Path] = N
     finally:
         test_conn.close()
 
-    raw_db_path = settings.SYNC_DATABASE_URL.replace("sqlite:///", "")
-    source_db_file = Path(raw_db_path)
+    source_db_file = _resolve_sqlite_path()
 
     backup_conn = sqlite3.connect(str(backup_path))
     live_conn = sqlite3.connect(str(source_db_file))

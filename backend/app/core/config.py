@@ -8,7 +8,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "NetScope"
-    VERSION: str = "1.0.0"
+    VERSION: str = "2.1.0"
     ENVIRONMENT: str = "development"
     API_PREFIX: str = "/api"
     HOST: str = "127.0.0.1"
