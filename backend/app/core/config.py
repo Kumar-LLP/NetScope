@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 from typing import List, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = Path("/tmp/netscope") if os.getenv("VERCEL") else BASE_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 class Settings(BaseSettings):
