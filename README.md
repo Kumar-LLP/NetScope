@@ -46,7 +46,7 @@
 - ⚡ **Dynamic Code Splitting**: Frontend route chunking with `React.lazy()` and `<React.Suspense>` for lightning-fast sub-second initial dashboard loads.
 - 📡 **Isolated Real-Time WebSocket Streaming**: Live telemetry pushed every 1.0 second over `/ws/network` with bounded per-client queues (`maxsize=10`) and automated disconnect warning banner in UI.
 - 🗄️ **Authoritative Alembic Migrations**: 100% idempotent database schema migrations with automated startup synchronization across 16 relational tables.
-- 🧪 **53 Automated Tests (100% Pass Rate)**: Comprehensive regression testing suite verifying API contracts, database integrity, and security guardrails.
+- 🧪 **87 Automated Tests (100% Pass Rate)**: Comprehensive regression testing suite verifying API contracts, database integrity, cross-platform ARP/neighbor parsing, presence reconciliation, traceroute parsing, and security guardrails.
 - 🎓 **Beginner Learning Mode**: Built-in interactive networking guide explaining IP, MAC, DNS, Gateway, Subnet, Ports, Latency, and TCP/UDP.
 
 ---
@@ -151,7 +151,8 @@ cd backend
 .\.venv\Scripts\pytest.exe tests/ -v
 ```
 
-### Verified Test Results (58 / 58 Passed - 100%):
+### Verified Test Results (87 / 87 Passed - 100%):
+*(Includes `test_api.py`, `test_phase1_regressions.py`, `test_phase2_presence.py`, and `test_phase3_tracer.py`. Previous 58-test breakdown below:)*
 - `test_health_endpoint`: **PASSED** (Verifies FastAPI lifespan and SQLite WAL connectivity).
 - `test_interfaces_endpoint`: **PASSED** (Verifies physical/virtual NIC enumeration via psutil).
 - `test_overview_endpoint`: **PASSED** (Verifies health score calculation and gateway routing).
@@ -232,7 +233,11 @@ For complete architectural specifications, API schemas, and security reports:
 
 ## 🛡️ Security Guardrails & Permissions
 
-- **Non-Elevated Privilege Safe**: Does not require Administrator privileges on Windows 11. Discovery sweeps use standard user-mode TCP sockets and system ARP cache.
+- **Non-Elevated Privilege Safe**: Does not require Administrator privileges on Windows 11, Linux, or macOS for device discovery, topology, and traceroute. Discovery sweeps use standard user-mode TCP/ICMP probes and OS neighbor tables (`arp -a` on Windows, `ip neigh show` on Linux, `arp -an` on macOS).
+- **Local Network Visibility Requirement**: Real LAN device discovery requires running the NetScope backend directly on a computer connected to your Wi-Fi or Ethernet network. A cloud host (such as Vercel) cannot see your home LAN, and Docker's default bridge network sees only the container network.
+- **Offline IEEE OUI & Randomized MAC Detection**: Vendor lookups use the offline IEEE/Wireshark `manuf` database bundled with Scapy (50,000+ prefixes, zero online lookups per device). Locally administered (randomized) MAC addresses are labeled `Private Wi-Fi address`.
+- **Packet Tracer**: Visualizes real traceroute hops (`This Computer -> Gateway -> Hops -> Destination`) with Play/Pause/Step/Replay controls, honest `no reply` labels for silent hops, and an educational side panel clearly separated from measured data.
+- **Photo Credit**: Overview header image (`frontend/public/overview-header.jpg`) — *Earth at night* by **NASA** on [Unsplash](https://unsplash.com/photos/photo-of-outer-space-Q1p7bh3SHj8) (Unsplash License).
 - **Packet Capture Driver Requirements**: Opt-in live packet sniffing uses Scapy (with raw IP socket fallback). On Windows, L2 capture requires Npcap (installed in WinPcap API-compatible mode). On Linux, it requires `CAP_NET_RAW` (`sudo setcap cap_net_raw,cap_net_admin=eip $(which python3)`) or `sudo`. When drivers or privileges are absent, NetScope logs a clear startup warning, exposes privilege flags via `/api/health`, and supports full **offline `.pcap` upload & inspection** without crashing.
 - **Accurate DNS Transport Security**: Standard operating system DNS queries operate over UDP port 53 in plaintext regardless of resolver IP address (such as 1.1.1.1 or 8.8.8.8) unless explicit local DoH/DoT forwarders are configured. NetScope accurately reflects transport layer exposure.
 - **Zero Shell Interpolation & Tightened Input/CORS Controls**: All external invocations (`ping`, `tracert`, `arp`, `netsh`) pass explicit tokenized argument arrays (`shell=True` forbidden), `sanitize_target()` rejects brackets/quotes/backslashes, BPF filters undergo strict token allowlisting, and CORS enforces explicit methods/headers.
