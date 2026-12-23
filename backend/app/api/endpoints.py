@@ -55,7 +55,8 @@ from app.schemas.network import (
     DatabaseRestoreRequest,
     TracerouteResultSchema,
     AlertNotificationSchema,
-    AlertPreferencesSchema
+    AlertPreferencesSchema,
+    PresenceStatusResponse,
 )
 from app.models.entities import (
     NetworkDeviceModel,
@@ -89,6 +90,7 @@ from app.network.topology import generate_topology
 from app.network.diagnostics import run_ping, run_dns_lookup, run_traceroute, calculate_ip_info, run_connectivity_test
 from app.network.ports import run_port_scan
 from app.monitoring.traffic import traffic_monitor, calculate_health_score
+from app.monitoring.presence import presence_monitor, reconcile_discovery_result
 from app.security.auditor import security_auditor
 from app.network.packet_analysis import packet_analyzer
 from app.security.anomaly import anomaly_detector
@@ -288,163 +290,100 @@ async def get_historical_database_metrics(
         for r in records
     ]
 
+def _replace_cached_devices(new_devices: List[DeviceSchema]) -> None:
+    global _cached_devices
+    _cached_devices.clear()
+    _cached_devices.extend(new_devices)
+
+
+presence_monitor.set_cache_updater(_replace_cached_devices)
+
+
+@router.get("/devices/presence", response_model=PresenceStatusResponse)
+async def get_presence_status():
+    """Returns real-time background device presence monitor status and recent join/leave events."""
+    return presence_monitor.get_status()
+
+
+@router.post("/devices/presence/pause", response_model=PresenceStatusResponse)
+async def pause_presence_monitor():
+    """Pauses background subnet presence scanning."""
+    presence_monitor.pause()
+    await traffic_monitor.broadcast_event({
+        "type": "presence_status",
+        "last_scanned_at": presence_monitor.last_scanned_at,
+        "last_scan_status": presence_monitor.last_scan_status,
+        "last_scan_duration_seconds": presence_monitor.last_scan_duration_seconds,
+        "last_scanned_cidr": presence_monitor.last_scanned_cidr,
+        "paused": True,
+    })
+    return presence_monitor.get_status()
+
+
+@router.post("/devices/presence/resume", response_model=PresenceStatusResponse)
+async def resume_presence_monitor():
+    """Resumes background subnet presence scanning."""
+    presence_monitor.resume()
+    await traffic_monitor.broadcast_event({
+        "type": "presence_status",
+        "last_scanned_at": presence_monitor.last_scanned_at,
+        "last_scan_status": presence_monitor.last_scan_status,
+        "last_scan_duration_seconds": presence_monitor.last_scan_duration_seconds,
+        "last_scanned_cidr": presence_monitor.last_scanned_cidr,
+        "paused": False,
+    })
+    return presence_monitor.get_status()
+
+
 @router.post("/devices/discover", response_model=DeviceDiscoverResponse)
 async def run_discovery(payload: DeviceDiscoverRequest, db: AsyncSession = Depends(get_db)):
-    """Triggers safe local subnet discovery and persists identified devices and scan results."""
-    global _cached_devices
+    """Triggers safe local subnet discovery using the shared lock & evidence reconciliation engine."""
     start_time = time.perf_counter()
-    try:
-        result = await discover_devices(
-            target_cidr=payload.cidr,
-            timeout_seconds=payload.timeout_seconds or 10
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-    except RuntimeError as e:
-        raise HTTPException(status_code=409, detail=str(e))
 
-    elapsed_duration = round(time.perf_counter() - start_time, 2)
-
-    # Persist scan metadata in database
-    try:
-        scan_record = NetworkScanModel(
-            id=result.scan_id,
-            scan_type="device_discovery",
-            target_range=payload.cidr or result.scanned_cidr or "auto-detected",
-            status=result.status,
-            total_targets=result.total_targets,
-            found_targets=result.total_discovered,
-            duration_seconds=result.duration_seconds or elapsed_duration
-        )
-        db.add(scan_record)
-
-        discovered_ips = {dev.ip for dev in result.devices}
-
-        # Subnet-aware offline marking:
-        # Reconcile offline devices ONLY if the discovery scan completed fully across the target subnet.
-        # Partial, timed-out, stopped, or failed sweeps must NEVER incorrectly mark devices offline.
-        scanned_net = None
-        target_subnet_str = payload.cidr or result.scanned_cidr
-        if target_subnet_str:
-            try:
-                scanned_net = ipaddress.ip_network(target_subnet_str, strict=False)
-            except Exception:
-                pass
-
-        if result.status == "completed" and scanned_net:
-            all_stored_res = await db.execute(select(NetworkDeviceModel))
-            all_stored = all_stored_res.scalars().all()
-            for stored in all_stored:
-                if stored.ip_address not in discovered_ips:
-                    try:
-                        dev_ip_obj = ipaddress.ip_address(stored.ip_address)
-                        if dev_ip_obj in scanned_net:
-                            stored.status = "offline"
-                    except Exception:
-                        pass
-
-        # Upsert discovered devices, record ScanResultModel rows, and persist DeviceObservationModel entries
-        active_iface = traffic_monitor.selected_interface or traffic_monitor.get_auto_interface()
-        for dev in result.devices:
-            # Reconcile: First by MAC (handles DHCP IP changes without unique constraint violations), then by IP
-            existing = None
-            if dev.mac:
-                mac_clean = dev.mac.strip().upper()
-                res = await db.execute(select(NetworkDeviceModel).where(NetworkDeviceModel.mac_address == mac_clean))
-                existing = res.scalars().first()
-
-            if not existing:
-                res = await db.execute(select(NetworkDeviceModel).where(NetworkDeviceModel.ip_address == dev.ip))
-                existing = res.scalars().first()
-
-            device_id = None
-            now = datetime.now(timezone.utc)
-            if existing:
-                existing.last_seen = now
-                existing.status = dev.status
-                existing.ip_address = dev.ip  # Handle DHCP IP reassignments seamlessly
-                existing.is_gateway = dev.is_gateway
-                existing.is_local_host = dev.is_local_host
-                if dev.mac:
-                    existing.mac_address = dev.mac.strip().upper()
-                if dev.hostname:
-                    existing.hostname = dev.hostname
-                if dev.vendor and dev.vendor != "Unknown":
-                    existing.vendor = dev.vendor
-                device_id = existing.id
-            else:
-                new_dev = NetworkDeviceModel(
-                    ip_address=dev.ip,
-                    mac_address=dev.mac.strip().upper() if dev.mac else None,
-                    vendor=dev.vendor,
-                    hostname=dev.hostname,
-                    is_gateway=dev.is_gateway,
-                    is_local_host=dev.is_local_host,
-                    status=dev.status,
-                    first_seen=now,
-                    last_seen=now
-                )
-                db.add(new_dev)
-                await db.flush()
-                device_id = new_dev.id
-
-            scan_item = ScanResultModel(
-                scan_id=result.scan_id,
-                device_id=device_id,
-                ip_address=dev.ip,
-                mac_address=dev.mac,
-                response_time_ms=dev.response_time_ms
+    # Wait briefly if a background presence cycle is finishing so manual & background scans never collide with errors
+    async with presence_monitor.scan_lock:
+        try:
+            result = await discover_devices(
+                target_cidr=payload.cidr,
+                timeout_seconds=payload.timeout_seconds or 20
             )
-            db.add(scan_item)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
 
-            # Record persistent Device Intelligence observation (Phase 2)
-            obs = DeviceObservationModel(
-                device_id=device_id,
-                ip_address=dev.ip,
-                mac_address=dev.mac.strip().upper() if dev.mac else None,
-                interface_name=active_iface,
-                timestamp=now,
-                scan_id=result.scan_id,
-                source="arp" if dev.mac else "tcp_probe",
-                response_status="responding",
-                confidence="confirmed" if dev.mac else "heuristic"
+        elapsed_duration = round(time.perf_counter() - start_time, 2)
+        if not result.duration_seconds:
+            result.duration_seconds = elapsed_duration
+
+        try:
+            active_iface = traffic_monitor.selected_interface or traffic_monitor.get_auto_interface()
+            await reconcile_discovery_result(
+                db=db,
+                result=result,
+                active_iface=active_iface,
+                target_cidr_hint=payload.cidr,
+                cache_updater=_replace_cached_devices,
+                offline_threshold=settings.OFFLINE_MISSED_SCAN_THRESHOLD,
+                emit_ws=True,
             )
-            db.add(obs)
-
-            # Record in security auditor history for ARP spoofing / DHCP tracking
-            security_auditor.record_device_history(dev.ip, dev.mac)
-
-        await db.commit()
-
-        # Update cached devices from persistent database
-        res_all = await db.execute(select(NetworkDeviceModel).order_by(NetworkDeviceModel.ip_address.asc()))
-        _cached_devices = [
-            DeviceSchema(
-                id=d.id,
-                ip=d.ip_address,
-                mac=d.mac_address,
-                vendor=d.vendor or "Unknown",
-                hostname=d.hostname,
-                custom_name=d.custom_name,
-                notes=d.notes,
-                category=d.category or "workstation",
-                is_trusted=d.is_trusted,
-                is_gateway=d.is_gateway,
-                is_local_host=d.is_local_host,
-                status=d.status,
-                first_seen=d.first_seen,
-                last_seen=d.last_seen
-            )
-            for d in res_all.scalars().all()
-        ]
-    except Exception as e:
-        await db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Database transaction failure during discovery persistence: {str(e)}"
-        )
+            presence_monitor.mark_scan_completed(result)
+            await traffic_monitor.broadcast_event({
+                "type": "presence_status",
+                "last_scanned_at": presence_monitor.last_scanned_at,
+                "last_scan_status": presence_monitor.last_scan_status,
+                "last_scan_duration_seconds": presence_monitor.last_scan_duration_seconds,
+                "last_scanned_cidr": presence_monitor.last_scanned_cidr,
+                "paused": presence_monitor.paused,
+            })
+        except Exception as e:
+            await db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail=f"Database transaction failure during discovery persistence: {str(e)}"
+            ) from e
 
     return result
 

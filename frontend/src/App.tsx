@@ -2,6 +2,7 @@ import React, { useState, useCallback, Suspense, lazy } from 'react';
 import { Layout } from './components/layout/Layout';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { ToastProvider } from './components/common/Toast';
+import { TelemetryProvider } from './hooks/TelemetryContext';
 
 // Lazy-loaded page components for optimal bundle splitting
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })));
@@ -49,6 +50,7 @@ export function App() {
   return (
     <ErrorBoundary>
       <ToastProvider>
+        <TelemetryProvider>
         <Layout
           activeTab={activeTab}
           setActiveTab={setActiveTab}
@@ -75,6 +77,7 @@ export function App() {
             {activeTab === 'settings' && <SettingsPage />}
           </Suspense>
         </Layout>
+        </TelemetryProvider>
       </ToastProvider>
     </ErrorBoundary>
   );

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { NetworkOverview, NetworkInterface } from '../types/network';
-import { useTelemetry } from '../hooks/useTelemetry';
+import { useSharedTelemetry } from '../hooks/TelemetryContext';
 import { StatCard } from '../components/common/StatCard';
 import { Badge } from '../components/common/Badge';
 import {
@@ -30,7 +30,7 @@ export const OverviewPage: React.FC = () => {
   const [interfaces, setInterfaces] = useState<NetworkInterface[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-  const { history, telemetry } = useTelemetry();
+  const { history, telemetry } = useSharedTelemetry();
 
   const fetchOverview = async () => {
     try {

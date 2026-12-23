@@ -43,6 +43,12 @@ def get_discovery_progress(scan_id: Optional[str] = None) -> Dict[str, Any]:
             return _active_session.get_progress()
     return {"scan_id": None, "scanned": 0, "total": 0, "status": "idle"}
 
+def is_discovery_running() -> bool:
+    """Returns True if a discovery sweep is currently active."""
+    global _active_session
+    return bool(_active_session and _active_session.status == "scanning")
+
+
 def stop_discovery(scan_id: Optional[str] = None):
     """Signals the running discovery sweep to cancel immediately."""
     global _active_session
@@ -557,10 +563,18 @@ async def discover_devices(
         # Evidence-based status: online only from fresh probe reply, confirmed reachable neighbor state, or local host itself.
         # Old ARP entries alone (STALE/UNKNOWN/DYNAMIC without reply) are marked 'stale'.
         has_confirmed_neighbor = neigh_state in ("REACHABLE", "DELAY", "PROBE")
-        if ip_str in alive_ips or has_confirmed_neighbor or is_local:
+        if is_local:
             status_val = "online"
+            ev_type = "local_host"
+        elif ip_str in alive_ips:
+            status_val = "online"
+            ev_type = "probe_reply"
+        elif has_confirmed_neighbor:
+            status_val = "online"
+            ev_type = "neighbor_reachable"
         else:
             status_val = "stale"
+            ev_type = "arp_stale"
 
         devices.append(
             DeviceSchema(
@@ -571,6 +585,7 @@ async def discover_devices(
                 is_gateway=is_gw,
                 is_local_host=is_local,
                 status=status_val,
+                evidence_type=ev_type,
                 response_time_ms=rtt,
                 first_seen=now,
                 last_seen=now,
@@ -596,6 +611,7 @@ async def discover_devices(
                             is_gateway=info["is_router"],
                             is_local_host=False,
                             status=v6_status,
+                            evidence_type="neighbor_reachable" if v6_status == "online" else "arp_stale",
                             response_time_ms=None,
                             first_seen=now,
                             last_seen=now

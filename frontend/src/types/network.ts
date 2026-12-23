@@ -58,9 +58,38 @@ export interface DiscoveredDevice {
   is_gateway: boolean;
   is_local_host: boolean;
   status: string;
+  missed_scans?: number;
+  evidence_type?: string | null;
   response_time_ms: number | null;
   first_seen?: string;
   last_seen?: string;
+}
+
+export interface PresenceEvent {
+  event_type: 'device_joined' | 'device_left' | 'device_updated';
+  timestamp: string;
+  device_id?: number | null;
+  ip: string;
+  mac?: string | null;
+  name: string;
+  vendor: string;
+  status: string;
+  previous_status?: string | null;
+  summary: string;
+}
+
+export interface PresenceStatus {
+  enabled: boolean;
+  paused: boolean;
+  scanning: boolean;
+  interval_seconds: number;
+  offline_threshold: number;
+  last_scanned_at: string | null;
+  last_scan_status: string | null;
+  last_scan_duration_seconds: number | null;
+  last_scanned_cidr: string | null;
+  last_error: string | null;
+  recent_events: PresenceEvent[];
 }
 
 export interface DeviceUpdateRequest {

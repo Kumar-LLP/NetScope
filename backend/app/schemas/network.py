@@ -68,6 +68,8 @@ class DeviceSchema(BaseModel):
     is_gateway: bool = False
     is_local_host: bool = False
     status: str = "online"
+    missed_scans: int = 0
+    evidence_type: Optional[str] = None
     response_time_ms: Optional[float] = None
     first_seen: Optional[datetime] = None
     last_seen: Optional[datetime] = None
@@ -517,6 +519,33 @@ class AlertNotificationSchema(BaseModel):
     created_at: Optional[datetime] = None
     acknowledged_at: Optional[datetime] = None
     resolved_at: Optional[datetime] = None
+
+
+class PresenceEventSchema(BaseModel):
+    event_type: str  # 'device_joined', 'device_left', 'device_updated'
+    timestamp: str
+    device_id: Optional[int] = None
+    ip: str
+    mac: Optional[str] = None
+    name: str
+    vendor: str = "Unknown"
+    status: str
+    previous_status: Optional[str] = None
+    summary: str
+
+
+class PresenceStatusResponse(BaseModel):
+    enabled: bool = True
+    paused: bool = False
+    scanning: bool = False
+    interval_seconds: float = 20.0
+    offline_threshold: int = 3
+    last_scanned_at: Optional[str] = None
+    last_scan_status: Optional[str] = None
+    last_scan_duration_seconds: Optional[float] = None
+    last_scanned_cidr: Optional[str] = None
+    last_error: Optional[str] = None
+    recent_events: List[PresenceEventSchema] = Field(default_factory=list)
 
 
 class AlertPreferencesSchema(BaseModel):

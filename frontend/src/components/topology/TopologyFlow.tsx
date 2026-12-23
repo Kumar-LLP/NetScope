@@ -24,6 +24,7 @@ interface TopologyFlowProps {
   staleCount?: number;
   offlineCount?: number;
   toolbarExtra?: React.ReactNode;
+  onUpdateDevice?: (deviceId: number, data: { custom_name?: string; is_trusted?: boolean }) => Promise<void>;
 }
 
 const nodeTypes = {
@@ -69,11 +70,14 @@ const TopologyFlowInner: React.FC<TopologyFlowProps> = ({
   onlineCount,
   staleCount = 0,
   offlineCount = 0,
-  toolbarExtra
+  toolbarExtra,
+  onUpdateDevice
 }) => {
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState<string>('');
+  const [savingDevice, setSavingDevice] = useState<boolean>(false);
   const draggedPositionsRef = useRef<Record<string, { x: number; y: number }>>({});
   const { fitView } = useReactFlow();
 
@@ -96,6 +100,7 @@ const TopologyFlowInner: React.FC<TopologyFlowProps> = ({
 
   const onNodeClick = (_: any, node: Node) => {
     setSelectedNodeId(node.id);
+    setEditingName((node.data.custom_name as string) || '');
   };
 
   const selectedNode = selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) || null : null;
@@ -225,6 +230,61 @@ const TopologyFlowInner: React.FC<TopologyFlowProps> = ({
               <span className="text-cyber-subtext">Link Status:</span>
               {renderLinkStatus(selectedNode.data.status as string)}
             </div>
+
+            {onUpdateDevice &&
+              selectedNode.data.nodeType === 'device' &&
+              typeof selectedNode.data.device_id === 'number' && (
+                <div className="pt-3 mt-2 border-t border-cyber-border space-y-2.5">
+                  <label className="block text-[11px] font-medium text-cyber-subtext">
+                    Custom Name
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={editingName}
+                      onChange={(e) => setEditingName(e.target.value)}
+                      placeholder="e.g. Living Room TV"
+                      className="flex-1 min-w-0 px-2 py-1 rounded-md bg-cyber-bg border border-cyber-border text-xs text-cyber-text focus:outline-none focus:border-cyber-cyan"
+                    />
+                    <button
+                      disabled={savingDevice}
+                      onClick={async () => {
+                        setSavingDevice(true);
+                        try {
+                          await onUpdateDevice(selectedNode.data.device_id as number, {
+                            custom_name: editingName.trim() || undefined
+                          });
+                        } finally {
+                          setSavingDevice(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-cyber-cyan/15 border border-cyber-cyan/40 text-cyber-cyan hover:bg-cyber-cyan/25 text-xs font-medium disabled:opacity-50"
+                    >
+                      Save
+                    </button>
+                  </div>
+                  <button
+                    disabled={savingDevice}
+                    onClick={async () => {
+                      setSavingDevice(true);
+                      try {
+                        await onUpdateDevice(selectedNode.data.device_id as number, {
+                          is_trusted: !selectedNode.data.is_trusted
+                        });
+                      } finally {
+                        setSavingDevice(false);
+                      }
+                    }}
+                    className={`w-full py-1.5 rounded-md border text-xs font-medium transition-colors disabled:opacity-50 ${
+                      selectedNode.data.is_trusted
+                        ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/20'
+                        : 'bg-cyber-card border-cyber-border text-cyber-text hover:border-cyber-cyan'
+                    }`}
+                  >
+                    {selectedNode.data.is_trusted ? 'Trusted Device (Click to Untrust)' : 'Mark as Trusted'}
+                  </button>
+                </div>
+              )}
           </div>
         </div>
       )}

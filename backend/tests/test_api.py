@@ -9,9 +9,12 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-# Isolate tests to a dedicated test database to protect production data
-TEST_DB_PATH = BASE_DIR / "data" / "test_isolated_netscope.db"
+# Isolate tests to a fresh temporary database migrated via Alembic to protect production data
+import tempfile
+_TEST_TMP_DIR = Path(tempfile.mkdtemp(prefix="netscope_pytest_"))
+TEST_DB_PATH = _TEST_TMP_DIR / "test_isolated_netscope.db"
 TEST_DB_URL = f"sqlite+aiosqlite:///{TEST_DB_PATH.as_posix()}"
+TEST_SYNC_DB_URL = f"sqlite:///{TEST_DB_PATH.as_posix()}"
 
 test_engine = create_async_engine(TEST_DB_URL, echo=False, connect_args={"check_same_thread": False})
 TestSessionLocal = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)
@@ -32,11 +35,18 @@ async def override_get_db():
 
 app.dependency_overrides[get_db] = override_get_db
 
+_alembic_upgraded = False
+
 @pytest_asyncio.fixture(autouse=True)
 async def setup_test_database():
-    TEST_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    global _alembic_upgraded
+    if not _alembic_upgraded:
+        from alembic import command
+        from alembic.config import Config
+        cfg = Config(str(BASE_DIR / "alembic.ini"))
+        cfg.set_main_option("sqlalchemy.url", TEST_SYNC_DB_URL)
+        command.upgrade(cfg, "head")
+        _alembic_upgraded = True
     yield
 
 @pytest.mark.asyncio

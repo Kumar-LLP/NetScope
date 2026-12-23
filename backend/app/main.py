@@ -77,16 +77,20 @@ async def lifespan(app: FastAPI):
     else:
         logger.info(f"[Privilege Check] Live packet capture ready: {pcap_reason}")
 
+    from app.monitoring.presence import presence_monitor
     monitor_task = asyncio.create_task(traffic_monitor.start_loop())
+    presence_task = asyncio.create_task(presence_monitor.start_loop())
     yield
-    # Shutdown: Stop traffic monitor and packet analyzer cleanly
+    # Shutdown: Stop traffic monitor, presence monitor, and packet analyzer cleanly
+    presence_monitor.stop_loop()
     traffic_monitor.stop_loop()
     packet_analyzer.stop_capture()
-    monitor_task.cancel()
-    try:
-        await monitor_task
-    except asyncio.CancelledError:
-        pass
+    for t in (presence_task, monitor_task):
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
 
 app = FastAPI(
     title=settings.PROJECT_NAME,

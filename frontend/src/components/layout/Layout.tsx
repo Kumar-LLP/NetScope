@@ -4,7 +4,7 @@ import { Topbar } from './Topbar';
 import { GlossaryDrawer } from '../common/GlossaryDrawer';
 import { GlobalSearchModal } from '../common/GlobalSearchModal';
 import { NotificationDrawer } from '../common/NotificationDrawer';
-import { useTelemetry } from '../../hooks/useTelemetry';
+import { useSharedTelemetry } from '../../hooks/TelemetryContext';
 import { api } from '../../services/api';
 import { DiscoveredDevice } from '../../types/network';
 
@@ -25,7 +25,7 @@ export const Layout: React.FC<LayoutProps> = ({
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
-  const { telemetry, isConnected } = useTelemetry();
+  const { telemetry, isConnected } = useSharedTelemetry();
 
   // Load devices for global search palette
   useEffect(() => {
