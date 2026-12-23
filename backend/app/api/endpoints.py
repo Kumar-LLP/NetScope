@@ -140,7 +140,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 @router.get("/network/interfaces", response_model=List[InterfaceSchema])
 async def list_interfaces():
     """Enumerates host network adapters without requiring Administrator privileges."""
-    return get_network_interfaces()
+    return await asyncio.to_thread(get_network_interfaces)
 
 @router.post("/network/interfaces/select")
 async def select_interface_for_monitoring(payload: SelectInterfaceRequest):
@@ -149,7 +149,7 @@ async def select_interface_for_monitoring(payload: SelectInterfaceRequest):
     if not req_name:
         raise HTTPException(status_code=400, detail="Interface name cannot be empty.")
 
-    available_interfaces = get_network_interfaces()
+    available_interfaces = await asyncio.to_thread(get_network_interfaces)
     target_iface = next((i for i in available_interfaces if i.name.lower() == req_name.lower()), None)
     if not target_iface:
         raise HTTPException(
@@ -168,8 +168,8 @@ async def select_interface_for_monitoring(payload: SelectInterfaceRequest):
 @router.get("/network/overview", response_model=OverviewResponse)
 async def get_overview(db: AsyncSession = Depends(get_db)):
     """Returns genuine network overview measurements: ICMP latency, loss, IPs, and health score."""
-    interfaces = get_network_interfaces()
-    active_ip = get_active_interface_ip()
+    interfaces = await asyncio.to_thread(get_network_interfaces)
+    active_ip = await asyncio.to_thread(get_active_interface_ip)
 
     def_iface = next((i for i in interfaces if i.is_default and i.is_up), None)
     if not def_iface:
@@ -200,14 +200,38 @@ async def get_overview(db: AsyncSession = Depends(get_db)):
         down_kbps = round(traffic_monitor.latest_telemetry.bandwidth.download_bytes_per_sec / 1024.0, 1)
         up_kbps = round(traffic_monitor.latest_telemetry.bandwidth.upload_bytes_per_sec / 1024.0, 1)
 
-    device_count = len(_cached_devices)
-    if device_count == 0:
-        from sqlalchemy import func
+    # Deduplicate physical devices by normalized MAC and count online vs stale vs offline accurately
+    source_devices = list(_cached_devices)
+    if not source_devices:
         try:
-            cnt_res = await db.execute(select(func.count(NetworkDeviceModel.id)))
-            device_count = int(cnt_res.scalar() or 0)
+            dev_res = await db.execute(select(NetworkDeviceModel))
+            source_devices = [
+                DeviceSchema(
+                    id=d.id,
+                    ip=d.ip_address,
+                    mac=d.mac_address,
+                    vendor=d.vendor or "Unknown",
+                    status=d.status or "offline",
+                    is_gateway=bool(d.is_gateway),
+                    is_local_host=bool(d.is_local_host),
+                )
+                for d in dev_res.scalars().all()
+            ]
         except Exception:
-            device_count = 0
+            source_devices = []
+
+    status_rank = {"online": 3, "stale": 2, "offline": 1}
+    by_phys: Dict[str, str] = {}
+    for d in source_devices:
+        mac_hex = re.sub(r"[^0-9A-Fa-f]", "", d.mac).upper() if d.mac else ""
+        key = f"mac:{mac_hex}" if len(mac_hex) == 12 else f"ip:{d.ip}"
+        st = (d.status or "offline").lower()
+        if key not in by_phys or status_rank.get(st, 0) > status_rank.get(by_phys[key], 0):
+            by_phys[key] = st
+
+    online_count = sum(1 for s in by_phys.values() if s == "online")
+    stale_count = sum(1 for s in by_phys.values() if s == "stale")
+    offline_count = sum(1 for s in by_phys.values() if s == "offline")
 
     return OverviewResponse(
         active_interface=iface_name,
@@ -226,7 +250,9 @@ async def get_overview(db: AsyncSession = Depends(get_db)):
         download_kbps=down_kbps,
         upload_kbps=up_kbps,
         health_score=health,
-        connected_devices_count=device_count,
+        connected_devices_count=online_count,
+        offline_devices_count=offline_count,
+        stale_devices_count=stale_count,
         jitter_ms=jitter,
         peak_download_kbps=round(traffic_monitor.peak_download_bytes_sec / 1024.0, 1),
         peak_upload_kbps=round(traffic_monitor.peak_upload_bytes_sec / 1024.0, 1),
@@ -645,7 +671,7 @@ async def get_network_topology(db: AsyncSession = Depends(get_db)):
             for d in db_devs
         ]
 
-    return generate_topology(devices)
+    return await asyncio.to_thread(generate_topology, devices)
 
 @router.post("/diagnostics/ping", response_model=PingResponse)
 async def ping_endpoint(payload: PingRequest, db: AsyncSession = Depends(get_db)):
@@ -865,8 +891,8 @@ async def port_scan_endpoint(payload: PortScanRequest, db: AsyncSession = Depend
 @router.get("/security/gateway-baseline", response_model=GatewayBaselineResponse)
 async def get_gateway_baseline(db: AsyncSession = Depends(get_db)):
     """Returns detected gateway IP and hardware MAC alongside confirmed baseline status."""
-    gw_ip = get_default_gateway()
-    detected_mac = get_gateway_mac(gw_ip) if gw_ip else None
+    gw_ip = await asyncio.to_thread(get_default_gateway)
+    detected_mac = await asyncio.to_thread(get_gateway_mac, gw_ip) if gw_ip else None
 
     res_mac = await db.execute(select(ApplicationSettingsModel).where(ApplicationSettingsModel.key == "gateway_baseline_mac"))
     res_status = await db.execute(select(ApplicationSettingsModel).where(ApplicationSettingsModel.key == "gateway_baseline_status"))
@@ -904,16 +930,25 @@ async def confirm_gateway_baseline(
 ):
     """
     Explicitly confirms the gateway MAC as the trusted baseline.
-    Validates format, verifies correspondence with detected gateway, and prevents arbitrary MAC baselining.
+    Validates format BEFORE checking gateway availability, then verifies correspondence with detected gateway.
     """
-    gw_ip = get_default_gateway()
+    supplied_mac = None
+    if payload and payload.get("baseline_mac") is not None and str(payload.get("baseline_mac")).strip() != "":
+        supplied_mac = str(payload["baseline_mac"]).strip()
+        if not MAC_REGEX.match(supplied_mac):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Malformed MAC address '{supplied_mac}'. Expected standard 6-byte hexadecimal format (e.g. AA:BB:CC:DD:EE:FF)."
+            )
+
+    gw_ip = await asyncio.to_thread(get_default_gateway)
     if not gw_ip:
         raise HTTPException(
             status_code=503,
             detail="Default gateway is unavailable: Host has no default network gateway configured."
         )
 
-    detected_mac = get_gateway_mac(gw_ip)
+    detected_mac = await asyncio.to_thread(get_gateway_mac, gw_ip)
     if not detected_mac:
         raise HTTPException(
             status_code=502,
@@ -921,21 +956,13 @@ async def confirm_gateway_baseline(
         )
 
     detected_mac_norm = detected_mac.replace("-", ":").upper()
+    mac_to_confirm = supplied_mac.replace("-", ":").upper() if supplied_mac else detected_mac_norm
 
-    mac_to_confirm = None
-    if payload and payload.get("baseline_mac"):
-        mac_to_confirm = str(payload["baseline_mac"]).strip()
-    else:
-        mac_to_confirm = detected_mac_norm
-
-    # Strict MAC address format validation (AA:BB:CC:DD:EE:FF or AA-BB-CC-DD-EE-FF)
     if not MAC_REGEX.match(mac_to_confirm):
         raise HTTPException(
             status_code=422,
             detail=f"Malformed MAC address '{mac_to_confirm}'. Expected standard 6-byte hexadecimal format (e.g. AA:BB:CC:DD:EE:FF)."
         )
-
-    mac_to_confirm = mac_to_confirm.replace("-", ":").upper()
 
     # Verify that the supplied MAC corresponds to the currently detected gateway
     if mac_to_confirm != detected_mac_norm:
@@ -1009,8 +1036,8 @@ async def reset_gateway_baseline(db: AsyncSession = Depends(get_db)):
 
     await db.commit()
 
-    gw_ip = get_default_gateway()
-    detected_mac = get_gateway_mac(gw_ip) if gw_ip else None
+    gw_ip = await asyncio.to_thread(get_default_gateway)
+    detected_mac = await asyncio.to_thread(get_gateway_mac, gw_ip) if gw_ip else None
 
     return GatewayBaselineResponse(
         gateway_ip=gw_ip,
@@ -1065,13 +1092,14 @@ async def _execute_security_audit(db: AsyncSession) -> List[SecurityFindingSchem
     baseline_status = status_row.value if status_row and status_row.value else "unconfirmed"
     confirmed_time = time_row.value if time_row else None
 
-    # Run auditor
-    evaluated_findings = security_auditor.audit_environment(
+    # Run auditor off the event loop (performs gateway/DNS lookups)
+    evaluated_findings = await asyncio.to_thread(
+        security_auditor.audit_environment,
         devices=current_devices,
         open_ports=_last_open_ports,
         confirmed_baseline_mac=confirmed_mac,
         baseline_status=baseline_status,
-        confirmed_at=confirmed_time
+        confirmed_at=confirmed_time,
     )
 
     # Persist findings to database avoiding duplicates for active findings
@@ -1671,8 +1699,8 @@ async def evaluate_network_anomalies(db: AsyncSession = Depends(get_db)):
         total_rates = [(m.download_bytes_sec + m.upload_bytes_sec) / 1024.0 for m in recent_m]
         hist_baseline_KB_s = sum(total_rates) / len(total_rates)
 
-    gw_ip = get_default_gateway()
-    gw_mac = get_gateway_mac(gw_ip) if gw_ip else None
+    gw_ip = await asyncio.to_thread(get_default_gateway)
+    gw_mac = await asyncio.to_thread(get_gateway_mac, gw_ip) if gw_ip else None
 
     # Check baseline status
     res_status = await db.execute(select(ApplicationSettingsModel).where(ApplicationSettingsModel.key == "gateway_baseline_status"))
@@ -1919,8 +1947,8 @@ async def update_intelligence_event_status(
 @router.get("/learning/topics", response_model=List[LearningTopic])
 async def list_learning_topics():
     """Returns beginner-friendly networking educational modules connected to live local network metrics."""
-    curr_ip = get_active_interface_ip()
-    curr_gw = get_default_gateway()
+    curr_ip = await asyncio.to_thread(get_active_interface_ip)
+    curr_gw = await asyncio.to_thread(get_default_gateway)
     curr_lat = traffic_monitor.latest_telemetry.ping_ms if traffic_monitor.latest_telemetry else None
     return get_learning_topics_with_context(
         current_ip=curr_ip,

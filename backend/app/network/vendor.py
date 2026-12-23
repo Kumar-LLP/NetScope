@@ -1,8 +1,61 @@
 """
 IEEE OUI Vendor Lookup Module
-Expanded with common vendors for enterprise, consumer, and IoT network hardware.
+Uses the bundled offline IEEE/Wireshark manuf registry shipped with Scapy (50,000+ prefixes)
+with curated overrides and randomized (locally administered) MAC detection.
+No per-device online lookups are ever performed.
 """
+import logging
 import re
+from typing import Optional
+
+logger = logging.getLogger("netscope.vendor")
+
+_MANUFDB = None
+_MANUFDB_LOAD_FAILED = False
+
+
+def _get_offline_manufdb():
+    """Lazily loads Scapy's offline IEEE/Wireshark manuf database (zero network access)."""
+    global _MANUFDB, _MANUFDB_LOAD_FAILED
+    if _MANUFDB is not None or _MANUFDB_LOAD_FAILED:
+        return _MANUFDB
+    try:
+        from scapy.data import MANUFDB
+        _MANUFDB = MANUFDB
+    except Exception as exc:
+        logger.warning(f"Offline Scapy MANUFDB unavailable, using curated OUI fallback: {exc}")
+        _MANUFDB_LOAD_FAILED = True
+    return _MANUFDB
+
+
+def normalize_mac(mac_address: Optional[str]) -> Optional[str]:
+    """
+    Normalizes a MAC address (including macOS single-digit octets like 'aa:b:c:dd:e:1'
+    or Windows dashed format 'aa-bb-cc-dd-ee-ff') to 'AA:BB:CC:DD:EE:FF'.
+    """
+    if not mac_address:
+        return None
+    raw = mac_address.strip()
+    parts = re.split(r"[:-]", raw)
+    if len(parts) == 6 and all(re.fullmatch(r"[0-9A-Fa-f]{1,2}", p) for p in parts):
+        return ":".join(p.zfill(2).upper() for p in parts)
+    hex_only = re.sub(r"[^0-9A-Fa-f]", "", raw).upper()
+    if len(hex_only) == 12:
+        return ":".join(hex_only[i:i + 2] for i in range(0, 12, 2))
+    return None
+
+
+def is_locally_administered_mac(mac_address: Optional[str]) -> bool:
+    """
+    Returns True if the MAC address has the IEEE locally administered bit (bit 1 of octet 0) set.
+    Modern phones/laptops set this bit when using randomized / private Wi-Fi addresses.
+    """
+    norm = normalize_mac(mac_address)
+    if not norm:
+        return False
+    first_byte = int(norm[0:2], 16)
+    # Must be unicast (bit 0 == 0) and locally administered (bit 1 == 1)
+    return (first_byte & 0x01) == 0 and (first_byte & 0x02) != 0
 
 OUI_DATABASE = {
     # Apple
@@ -250,15 +303,41 @@ OUI_DATABASE = {
 
 def lookup_vendor(mac_address: str | None) -> str:
     """
-    Given a MAC address (e.g., '3C:84:6A:12:34:56' or '3c-84-6a-12-34-56'),
-    returns the manufacturer name or 'Generic Network Device'.
+    Given a MAC address (e.g., '3C:84:6A:12:34:56', '3c-84-6a-12-34-56', or 'aa:b:c:dd:e:1'):
+    - Returns 'Unknown' for empty, invalid, all-zero, or broadcast/multicast addresses.
+    - Returns 'Private Wi-Fi address' for randomized (locally administered) unicast MACs.
+    - Checks Scapy's offline IEEE/Wireshark manuf registry (50,000+ prefixes) and curated overrides.
+    - Falls back to 'Generic Network Device' if the OUI is not registered.
     """
-    if not mac_address:
+    norm = normalize_mac(mac_address)
+    if not norm:
         return "Unknown"
 
-    clean_mac = re.sub(r"[^0-9A-Fa-f]", "", mac_address).upper()
-    if len(clean_mac) < 6:
+    if norm == "00:00:00:00:00:00" or norm.startswith("FF:FF"):
         return "Unknown"
 
-    prefix = f"{clean_mac[0:2]}:{clean_mac[2:4]}:{clean_mac[4:6]}"
-    return OUI_DATABASE.get(prefix, "Generic Network Device")
+    first_byte = int(norm[0:2], 16)
+    if first_byte & 0x01:
+        return "Unknown"
+
+    if is_locally_administered_mac(norm):
+        return "Private Wi-Fi address"
+
+    # Prefer curated readable names for common prefixes if present
+    prefix = norm[0:8]
+    if prefix in OUI_DATABASE:
+        return OUI_DATABASE[prefix]
+
+    # Full offline IEEE/Wireshark manuf database (supports MA-L, MA-M, MA-S)
+    manufdb = _get_offline_manufdb()
+    if manufdb is not None:
+        try:
+            short_name, long_name = manufdb._get_manuf_couple(norm)
+            if long_name and long_name.upper() != norm and ":" not in long_name:
+                return long_name.strip()
+            if short_name and short_name.upper() != norm and ":" not in short_name:
+                return short_name.strip()
+        except Exception:
+            pass
+
+    return "Generic Network Device"

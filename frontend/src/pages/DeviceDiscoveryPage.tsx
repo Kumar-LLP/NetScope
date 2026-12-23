@@ -129,7 +129,7 @@ export const DeviceDiscoveryPage: React.FC<DeviceDiscoveryPageProps> = ({
     try {
       setScanning(true);
       addToast('info', 'Discovery Sweep Initiated', `Sweeping subnet ${cidr || 'auto'}...`);
-      const res = await api.discoverDevices(cidr || undefined, 10);
+      const res = await api.discoverDevices(cidr || undefined, 20);
       setScanDuration(res.duration_seconds);
       if (res.status === 'timed_out') {
         addToast('info', 'Discovery Sweep Timed Out', `Partial sweep found ${res.total_discovered} hosts before timeout.`);

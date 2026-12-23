@@ -43,6 +43,8 @@ class OverviewResponse(BaseModel):
     upload_kbps: float = 0.0
     health_score: int = 100
     connected_devices_count: int = 0
+    offline_devices_count: int = 0
+    stale_devices_count: int = 0
     jitter_ms: Optional[float] = None
     peak_download_kbps: float = 0.0
     peak_upload_kbps: float = 0.0
@@ -51,7 +53,7 @@ class OverviewResponse(BaseModel):
 
 class DeviceDiscoverRequest(BaseModel):
     cidr: Optional[str] = None
-    timeout_seconds: Optional[int] = Field(default=10, ge=1, le=60)
+    timeout_seconds: Optional[int] = Field(default=20, ge=1, le=60)
 
 class DeviceSchema(BaseModel):
     id: Optional[int] = None
@@ -90,8 +92,13 @@ class TopologyNodeData(BaseModel):
     label: str
     subLabel: Optional[str] = None
     ip: Optional[str] = None
+    ipv6: Optional[str] = None
     mac: Optional[str] = None
     vendor: Optional[str] = None
+    custom_name: Optional[str] = None
+    is_trusted: bool = False
+    device_id: Optional[int] = None
+    category: Optional[str] = None
     status: str = "online"
     nodeType: str # 'internet', 'gateway', 'host', 'device', 'dns'
 
@@ -111,6 +118,9 @@ class TopologyEdge(BaseModel):
 class TopologyResponse(BaseModel):
     nodes: List[TopologyNode]
     edges: List[TopologyEdge]
+    online_device_count: int = 0
+    stale_device_count: int = 0
+    offline_device_count: int = 0
 
 class PingRequest(BaseModel):
     target: str = Field(..., min_length=1, max_length=255)

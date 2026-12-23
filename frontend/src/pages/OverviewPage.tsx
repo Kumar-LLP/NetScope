@@ -29,19 +29,21 @@ export const OverviewPage: React.FC = () => {
   const [overview, setOverview] = useState<NetworkOverview | null>(null);
   const [interfaces, setInterfaces] = useState<NetworkInterface[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
   const { history, telemetry } = useTelemetry();
 
   const fetchOverview = async () => {
     try {
       setLoading(true);
+      setError(null);
       const [ovData, ifData] = await Promise.all([
         api.getOverview(),
         api.getInterfaces()
       ]);
       setOverview(ovData);
       setInterfaces(ifData);
-    } catch (err) {
-      console.error('Failed to load overview:', err);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load network overview from backend.');
     } finally {
       setLoading(false);
     }
@@ -76,6 +78,16 @@ export const OverviewPage: React.FC = () => {
           <span>Refresh Metrics</span>
         </button>
       </div>
+
+      {/* Error banner */}
+      {error && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+          <span>Unable to reach backend: {error}</span>
+          <button onClick={fetchOverview} className="underline hover:text-rose-200 flex-shrink-0">
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Primary KPI Metrics Grid */}
       {loading && !overview ? (
@@ -128,11 +140,15 @@ export const OverviewPage: React.FC = () => {
           />
 
           <StatCard
-            title="Connected LAN Devices"
+            title="Online Devices"
             value={overview?.connected_devices_count ?? 0}
-            subtitle={overview?.total_outages ? `Outages: ${overview.total_outages} logged` : "Subnet Device Inventory"}
+            subtitle={
+              (overview?.offline_devices_count || 0) > 0 || (overview?.stale_devices_count || 0) > 0
+                ? `${overview?.stale_devices_count ?? 0} stale • ${overview?.offline_devices_count ?? 0} offline`
+                : 'Physical devices online'
+            }
             icon={Cpu}
-            variant="purple"
+            variant="cyan"
           />
         </div>
       )}

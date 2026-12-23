@@ -36,6 +36,8 @@ export interface NetworkOverview {
   upload_kbps: number;
   health_score: number;
   connected_devices_count: number;
+  offline_devices_count?: number;
+  stale_devices_count?: number;
   jitter_ms?: number | null;
   peak_download_kbps?: number;
   peak_upload_kbps?: number;
@@ -92,8 +94,13 @@ export interface TopologyNodeData {
   label: string;
   subLabel?: string;
   ip?: string;
-  mac?: string;
+  ipv6?: string | null;
+  mac?: string | null;
   vendor?: string;
+  custom_name?: string | null;
+  is_trusted?: boolean;
+  device_id?: number | null;
+  category?: string | null;
   status: string;
   nodeType: 'internet' | 'gateway' | 'host' | 'device' | 'dns';
 }
@@ -116,6 +123,9 @@ export interface TopologyEdge {
 export interface TopologyResponse {
   nodes: TopologyNode[];
   edges: TopologyEdge[];
+  online_device_count?: number;
+  stale_device_count?: number;
+  offline_device_count?: number;
 }
 
 export interface PingResponse {
