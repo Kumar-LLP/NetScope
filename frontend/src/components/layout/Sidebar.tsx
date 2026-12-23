@@ -10,7 +10,8 @@ import {
   History,
   Settings,
   BookOpen,
-  Wifi
+  Wifi,
+  Route
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -28,6 +29,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'overview', label: 'Overview', icon: Activity },
     { id: 'discovery', label: 'Device Discovery', icon: Search },
     { id: 'topology', label: 'Network Topology', icon: Network },
+    { id: 'tracer', label: 'Packet Tracer', icon: Route },
     { id: 'diagnostics', label: 'Diagnostic Tools', icon: Terminal },
     { id: 'ports', label: 'Port Diagnostics', icon: Radio },
     { id: 'traffic', label: 'Traffic Analytics', icon: BarChart3 },

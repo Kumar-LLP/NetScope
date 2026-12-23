@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Activity, Network, Terminal, Radio, Shield, Server, ArrowRight, X } from 'lucide-react';
+import { Search, Activity, Network, Terminal, Radio, Shield, Server, ArrowRight, X, Route } from 'lucide-react';
 import { DiscoveredDevice } from '../../types/network';
 
 interface GlobalSearchModalProps {
@@ -37,6 +37,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     { id: 'overview', title: 'Network Operations Center (NOC)', category: 'Module', icon: Activity },
     { id: 'discovery', title: 'Device Discovery & LAN Sweeper', category: 'Module', icon: Search },
     { id: 'topology', title: 'Interactive Network Topology Graph', category: 'Module', icon: Network },
+    { id: 'tracer', title: 'Packet Tracer (Measured Path & Learning)', category: 'Diagnostics', icon: Route },
     { id: 'diagnostics', title: 'Ping, DNS, Traceroute & Subnet Calculator', category: 'Diagnostics', icon: Terminal },
     { id: 'ports', title: 'Target Port Diagnostics & Banner Grabbing', category: 'Security', icon: Radio },
     { id: 'traffic', title: 'Real-time Traffic & Throughput Analytics', category: 'Analytics', icon: Activity },

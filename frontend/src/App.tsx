@@ -9,6 +9,7 @@ const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ defa
 const DeviceDiscoveryPage = lazy(() => import('./pages/DeviceDiscoveryPage').then(m => ({ default: m.DeviceDiscoveryPage })));
 const TopologyPage = lazy(() => import('./pages/TopologyPage').then(m => ({ default: m.TopologyPage })));
 const DiagnosticsPage = lazy(() => import('./pages/DiagnosticsPage').then(m => ({ default: m.DiagnosticsPage })));
+const PacketTracerPage = lazy(() => import('./pages/PacketTracerPage').then(m => ({ default: m.PacketTracerPage })));
 const PortDiagnosticsPage = lazy(() => import('./pages/PortDiagnosticsPage').then(m => ({ default: m.PortDiagnosticsPage })));
 const TrafficAnalyticsPage = lazy(() => import('./pages/TrafficAnalyticsPage').then(m => ({ default: m.TrafficAnalyticsPage })));
 const SecurityInsightsPage = lazy(() => import('./pages/SecurityInsightsPage').then(m => ({ default: m.SecurityInsightsPage })));
@@ -65,6 +66,12 @@ export function App() {
               />
             )}
             {activeTab === 'topology' && <TopologyPage />}
+            {activeTab === 'tracer' && (
+              <PacketTracerPage
+                initialTarget={diagnosticTarget}
+                onNavigateToTraffic={() => setActiveTab('traffic')}
+              />
+            )}
             {activeTab === 'diagnostics' && (
               <DiagnosticsPage initialTarget={diagnosticTarget} />
             )}

@@ -188,6 +188,8 @@ export interface TracerouteResponse {
   target: string;
   total_hops: number;
   hops: TracerouteHop[];
+  status?: 'completed' | 'timed_out' | 'error' | string;
+  error_message?: string | null;
 }
 
 export interface IPInfoResponse {
