@@ -114,8 +114,9 @@ class NetworkIntelligenceEngine:
         # -------------------------------------------------------------
         # EVIDENCE DOMAIN 2: Gateway Layer-2 Verification
         # -------------------------------------------------------------
-        gw_ip = get_default_gateway()
-        gw_mac = get_gateway_mac(gw_ip) if gw_ip else None
+        import asyncio
+        gw_ip = await asyncio.to_thread(get_default_gateway)
+        gw_mac = await asyncio.to_thread(get_gateway_mac, gw_ip) if gw_ip else None
         if gw_ip and gw_mac:
             res_status = await db.execute(select(ApplicationSettingsModel).where(ApplicationSettingsModel.key == "gateway_baseline_status"))
             res_mac = await db.execute(select(ApplicationSettingsModel).where(ApplicationSettingsModel.key == "gateway_baseline_mac"))

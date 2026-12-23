@@ -2,78 +2,116 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  /* Core surfaces: deep navy-charcoal */
+  --ns-bg: #0b0f17;
+  --ns-surface: #101622;
+  --ns-card: #141c2b;
+  --ns-border: #1e293b;
+  --ns-border-strong: #334155;
+
+  /* Text */
+  --ns-text: #f1f5f9;
+  --ns-text-muted: #94a3b8;
+
+  /* Single primary accent */
+  --ns-accent: #22d3ee;
+
+  /* Status colors (used strictly for state) */
+  --ns-ok: #10b981;
+  --ns-warn: #f59e0b;
+  --ns-err: #f43f5e;
+
+  /* Type scale */
+  --ns-font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --ns-font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+
+  /* Shape & elevation */
+  --ns-radius-sm: 6px;
+  --ns-radius-md: 8px;
+  --ns-radius-lg: 12px;
+  --ns-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --ns-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
 @layer base {
+  html,
   body {
-    background-color: #0B0F17;
-    color: #F1F5F9;
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: var(--ns-bg);
+    color: var(--ns-text);
+    font-family: var(--ns-font-sans);
+    overflow-x: hidden;
   }
 
-  code, pre, .font-mono {
-    font-family: 'JetBrains Mono', Consolas, monospace;
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--ns-font-mono);
+  }
+
+  /* Clear keyboard focus ring for accessibility */
+  :focus-visible {
+    outline: 2px solid var(--ns-accent);
+    outline-offset: 2px;
   }
 }
 
-/* Custom Cyberpunk / Dark NOC scrollbars */
+/* Respect user reduced-motion preference globally */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Subtle dark scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0B0F17;
+  background: var(--ns-bg);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1E293B;
+  background: var(--ns-border);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: var(--ns-border-strong);
 }
 
-/* React Flow custom styling overrides for dark cybersecurity theme */
+/* React Flow styling aligned to NetScope tokens */
 .react-flow__pane {
-  background: #0B0F17 !important;
+  background: var(--ns-bg) !important;
 }
 
 .react-flow__controls {
-  background: #111827 !important;
-  border: 1px solid #1E293B !important;
-  border-radius: 8px !important;
+  background: var(--ns-surface) !important;
+  border: 1px solid var(--ns-border) !important;
+  border-radius: var(--ns-radius-md) !important;
+  box-shadow: var(--ns-shadow-sm) !important;
 }
 
 .react-flow__controls button {
-  background: #111827 !important;
-  border-bottom: 1px solid #1E293B !important;
-  color: #94A3B8 !important;
+  background: var(--ns-surface) !important;
+  border-bottom: 1px solid var(--ns-border) !important;
+  color: var(--ns-text-muted) !important;
 }
 
 .react-flow__controls button:hover {
-  background: #1E293B !important;
-  color: #38BDF8 !important;
+  background: var(--ns-card) !important;
+  color: var(--ns-accent) !important;
 }
 
 .react-flow__minimap {
-  background: #111827 !important;
-  border: 1px solid #1E293B !important;
-  border-radius: 8px !important;
-}
-
-/* Subtle glow utilities */
-.glow-cyan {
-  box-shadow: 0 0 15px -3px rgba(6, 182, 212, 0.25);
-}
-
-.glow-emerald {
-  box-shadow: 0 0 15px -3px rgba(16, 185, 129, 0.25);
-}
-
-.glow-blue {
-  box-shadow: 0 0 15px -3px rgba(56, 189, 248, 0.25);
-}
-
-.glow-rose {
-  box-shadow: 0 0 15px -3px rgba(244, 63, 94, 0.25);
+  background: var(--ns-surface) !important;
+  border: 1px solid var(--ns-border) !important;
+  border-radius: var(--ns-radius-md) !important;
 }

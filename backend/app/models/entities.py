@@ -40,6 +40,10 @@ class NetworkDeviceModel(Base):
     is_gateway = Column(Boolean, default=False)
     is_local_host = Column(Boolean, default=False)
     status = Column(String(32), default="online")
+    missed_scans = Column(Integer, nullable=False, default=0)
+    last_evidence_type = Column(String(32), nullable=True)
+    last_evidence_at = Column(DateTime, nullable=True)
+    ipv6_address = Column(String(45), nullable=True)
     first_seen = Column(DateTime, default=utcnow)
     last_seen = Column(DateTime, default=utcnow, onupdate=utcnow)
 

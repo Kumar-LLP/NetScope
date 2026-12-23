@@ -22,7 +22,8 @@ import {
   PacketCaptureSession,
   DatabaseBackupItem,
   AlertNotification,
-  AlertPreferences
+  AlertPreferences,
+  PresenceStatus
 } from '../types/network';
 
 const API_BASE = (import.meta as any).env?.VITE_API_URL || '/api';
@@ -117,6 +118,24 @@ export const api = {
   async getTopology(): Promise<TopologyResponse> {
     const res = await fetch(`${API_BASE}/topology`);
     if (!res.ok) throw new Error('Failed to fetch topology');
+    return res.json();
+  },
+
+  async getPresenceStatus(): Promise<PresenceStatus> {
+    const res = await fetch(`${API_BASE}/devices/presence`);
+    if (!res.ok) throw new Error('Failed to fetch presence status');
+    return res.json();
+  },
+
+  async pausePresence(): Promise<PresenceStatus> {
+    const res = await fetch(`${API_BASE}/devices/presence/pause`, { method: 'POST' });
+    if (!res.ok) throw new Error('Failed to pause presence monitoring');
+    return res.json();
+  },
+
+  async resumePresence(): Promise<PresenceStatus> {
+    const res = await fetch(`${API_BASE}/devices/presence/resume`, { method: 'POST' });
+    if (!res.ok) throw new Error('Failed to resume presence monitoring');
     return res.json();
   },
 

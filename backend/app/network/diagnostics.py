@@ -31,14 +31,17 @@ def sanitize_target(target: str) -> str:
     return clean
 
 def run_ping(target: str, count: int = 4, timeout_ms: int = 1000) -> PingResponse:
-    """Executes ICMP ping with strict tokenized argument vectors."""
+    """Executes ICMP ping with strict tokenized argument vectors and per-OS timeout flags."""
     target = sanitize_target(target)
-    is_win = platform.system().lower() == "windows"
-    cmd = (
-        ["ping", "-n", str(count), "-w", str(timeout_ms), target]
-        if is_win
-        else ["ping", "-c", str(count), "-W", str(max(1, timeout_ms // 1000)), target]
-    )
+    os_name = platform.system().lower()
+    if os_name == "windows":
+        cmd = ["ping", "-n", str(count), "-w", str(timeout_ms), target]
+    elif os_name == "darwin":
+        # macOS ping -W is in milliseconds
+        cmd = ["ping", "-c", str(count), "-W", str(max(100, timeout_ms)), target]
+    else:
+        # Linux iputils ping -W is in seconds
+        cmd = ["ping", "-c", str(count), "-W", str(max(1, round(timeout_ms / 1000))), target]
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=(count * (timeout_ms / 1000.0)) + 3.0)
@@ -61,7 +64,7 @@ def run_ping(target: str, count: int = 4, timeout_ms: int = 1000) -> PingRespons
     avg_rtt = None
     max_rtt = None
 
-    if is_win:
+    if os_name == "windows":
         loss_match = re.search(r"Sent\s*=\s*(\d+),\s*Received\s*=\s*(\d+),\s*Lost\s*=\s*(\d+)\s*\(([\d\.]+)%\s*loss\)", raw_output)
         if loss_match:
             sent = int(loss_match.group(1))
@@ -74,13 +77,13 @@ def run_ping(target: str, count: int = 4, timeout_ms: int = 1000) -> PingRespons
             max_rtt = float(rtt_match.group(2))
             avg_rtt = float(rtt_match.group(3))
     else:
-        loss_match = re.search(r"(\d+)\s+packets transmitted,\s+(\d+)\s+received", raw_output)
+        loss_match = re.search(r"(\d+)\s+packets transmitted,\s+(\d+)\s+(?:packets\s+)?received", raw_output)
         if loss_match:
             sent = int(loss_match.group(1))
             received = int(loss_match.group(2))
             loss_pct = round(((sent - received) / sent) * 100.0, 1) if sent > 0 else 100.0
 
-        rtt_match = re.search(r"rtt min/avg/max/mdev\s*=\s*([\d\.]+)/([\d\.]+)/([\d\.]+)", raw_output)
+        rtt_match = re.search(r"(?:rtt|round-trip)\s+min/avg/max/\w+\s*=\s*([\d\.]+)/([\d\.]+)/([\d\.]+)", raw_output)
         if rtt_match:
             min_rtt = float(rtt_match.group(1))
             avg_rtt = float(rtt_match.group(2))
@@ -182,18 +185,94 @@ def run_dns_lookup(domain: str, record_type: str = "ALL", custom_server: Optiona
         statuses_by_type=statuses_by_type
     )
 
+def parse_traceroute_output(raw_output: str) -> List[TracerouteHop]:
+    """
+    Parses Windows `tracert`, Linux `traceroute`, and macOS `traceroute` output
+    into structured TracerouteHop entries. Supports IPv4, IPv6, hostnames, `<1 ms`,
+    and all-star / Request timed out hops.
+    """
+    hops: List[TracerouteHop] = []
+    for raw_line in raw_output.splitlines():
+        line = raw_line.strip()
+        hop_match = re.match(r"^(\d+)\s+(.+)$", line)
+        if not hop_match:
+            continue
+        hop_num = int(hop_match.group(1))
+        rest = hop_match.group(2).strip()
+
+        # Skip header lines like "1 hop max" if any weird output starts with a digit
+        if "request timed out" in rest.lower() or re.fullmatch(r"[\*\s]+", rest):
+            hops.append(TracerouteHop(hop=hop_num, timed_out=True))
+            continue
+
+        ip_addr: Optional[str] = None
+        hostname: Optional[str] = None
+
+        # Match optional hostname followed by (IP) as printed by Linux/macOS traceroute
+        host_ip_match = re.search(r"([a-zA-Z0-9._-]+)\s+\(([^)]+)\)", rest)
+        if host_ip_match:
+            candidate_host, candidate_ip = host_ip_match.group(1), host_ip_match.group(2)
+            try:
+                ipaddress.ip_address(candidate_ip)
+                ip_addr = candidate_ip
+                if candidate_host != candidate_ip:
+                    hostname = candidate_host
+            except ValueError:
+                pass
+
+        if ip_addr is None:
+            ipv4_match = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", rest)
+            if ipv4_match:
+                try:
+                    ipaddress.IPv4Address(ipv4_match.group(1))
+                    ip_addr = ipv4_match.group(1)
+                except ValueError:
+                    pass
+
+        if ip_addr is None:
+            for candidate in re.findall(r"[0-9a-fA-F:]{2,}", rest):
+                if ":" in candidate:
+                    try:
+                        ip_addr = str(ipaddress.IPv6Address(candidate))
+                        break
+                    except ValueError:
+                        continue
+
+        rtt: Optional[float] = None
+        first_rtt_match = re.search(r"(<\s*1|[\d\.]+)\s*ms", rest, re.IGNORECASE)
+        if first_rtt_match:
+            token = first_rtt_match.group(1).replace(" ", "")
+            if token.startswith("<"):
+                rtt = 0.5
+            else:
+                try:
+                    rtt = float(token)
+                except ValueError:
+                    rtt = None
+
+        hops.append(
+            TracerouteHop(
+                hop=hop_num,
+                ip=ip_addr,
+                hostname=hostname,
+                rtt_ms=rtt,
+                timed_out=(ip_addr is None and rtt is None),
+            )
+        )
+    return hops
+
+
 def run_traceroute(target: str, max_hops: int = 15, timeout_ms: int = 1500) -> TracerouteResponse:
     """
-    Executes hop-by-hop traceroute using tracert (Windows) or traceroute (Linux).
+    Executes hop-by-hop traceroute using tracert (Windows) or traceroute (Linux/macOS).
     Handles timeouts gracefully without dropping partial hops, validating subprocess exit codes.
     """
     target = sanitize_target(target)
-    is_win = platform.system().lower() == "windows"
-    cmd = (
-        ["tracert", "-d", "-h", str(max_hops), "-w", str(timeout_ms), target]
-        if is_win
-        else ["traceroute", "-n", "-m", str(max_hops), "-w", str(max(1, timeout_ms // 1000)), target]
-    )
+    os_name = platform.system().lower()
+    if os_name == "windows":
+        cmd = ["tracert", "-d", "-h", str(max_hops), "-w", str(timeout_ms), target]
+    else:
+        cmd = ["traceroute", "-n", "-m", str(max_hops), "-w", str(max(1, round(timeout_ms / 1000))), target]
 
     timeout_seconds = max(5.0, (max_hops * (timeout_ms / 1000.0)) + 3.0)
     timed_out = False
@@ -214,39 +293,7 @@ def run_traceroute(target: str, max_hops: int = 15, timeout_ms: int = 1500) -> T
     except Exception as e:
         raise RuntimeError(f"Error executing traceroute: {str(e)}")
 
-    hops: List[TracerouteHop] = []
-
-    for line in raw_output.splitlines():
-        line = line.strip()
-        hop_match = re.match(r"^\s*(\d+)\s+(.+)", line)
-        if hop_match:
-            hop_num = int(hop_match.group(1))
-            rest = hop_match.group(2)
-
-            if "Request timed out" in rest or "* * *" in rest:
-                hops.append(TracerouteHop(hop=hop_num, timed_out=True))
-            else:
-                ip_match = re.search(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", rest)
-                if ip_match:
-                    ip_addr = ip_match.group(1)
-                else:
-                    ipv6_match = re.search(r"([0-9a-fA-F:]{2,}(?::[0-9a-fA-F]*)+)", rest)
-                    ip_addr = ipv6_match.group(1) if ipv6_match else None
-
-                if re.search(r"<\s*1\s*ms", rest):
-                    rtt = 0.5
-                else:
-                    ms_match = re.search(r"([\d\.]+)\s*ms", rest)
-                    rtt = float(ms_match.group(1)) if ms_match else None
-
-                hops.append(
-                    TracerouteHop(
-                        hop=hop_num,
-                        ip=ip_addr,
-                        rtt_ms=rtt,
-                        timed_out=False
-                    )
-                )
+    hops = parse_traceroute_output(raw_output)
 
     status_str = "completed"
     if timed_out:

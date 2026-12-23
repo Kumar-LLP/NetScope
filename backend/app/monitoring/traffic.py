@@ -148,14 +148,8 @@ class TrafficMonitor:
                 task.cancel()
         self.client_queues.pop(websocket, None)
 
-    async def broadcast(self, message: TelemetryMessage):
-        """
-        Broadcasts telemetry message to all connected clients.
-        Drops oldest message if a slow client queue is full, ensuring non-blocking delivery.
-        """
-        payload = message.model_dump_json()
+    async def _broadcast_raw(self, payload: str):
         dead_clients = []
-
         for ws, q in list(self.client_queues.items()):
             try:
                 if q.full():
@@ -167,9 +161,20 @@ class TrafficMonitor:
                 q.put_nowait(payload)
             except Exception:
                 dead_clients.append(ws)
-
         for ws in dead_clients:
             self.disconnect_client(ws)
+
+    async def broadcast(self, message: TelemetryMessage):
+        """
+        Broadcasts telemetry message to all connected clients.
+        Drops oldest message if a slow client queue is full, ensuring non-blocking delivery.
+        """
+        await self._broadcast_raw(message.model_dump_json())
+
+    async def broadcast_event(self, event: Dict[str, Any]):
+        """Broadcasts a structured real-time event (e.g. device_joined/left/updated) over /ws/network."""
+        import json
+        await self._broadcast_raw(json.dumps(event))
 
     async def persist_metric_to_db(
         self,

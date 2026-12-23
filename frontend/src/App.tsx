@@ -2,12 +2,14 @@ import React, { useState, useCallback, Suspense, lazy } from 'react';
 import { Layout } from './components/layout/Layout';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { ToastProvider } from './components/common/Toast';
+import { TelemetryProvider } from './hooks/TelemetryContext';
 
 // Lazy-loaded page components for optimal bundle splitting
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })));
 const DeviceDiscoveryPage = lazy(() => import('./pages/DeviceDiscoveryPage').then(m => ({ default: m.DeviceDiscoveryPage })));
 const TopologyPage = lazy(() => import('./pages/TopologyPage').then(m => ({ default: m.TopologyPage })));
 const DiagnosticsPage = lazy(() => import('./pages/DiagnosticsPage').then(m => ({ default: m.DiagnosticsPage })));
+const PacketTracerPage = lazy(() => import('./pages/PacketTracerPage').then(m => ({ default: m.PacketTracerPage })));
 const PortDiagnosticsPage = lazy(() => import('./pages/PortDiagnosticsPage').then(m => ({ default: m.PortDiagnosticsPage })));
 const TrafficAnalyticsPage = lazy(() => import('./pages/TrafficAnalyticsPage').then(m => ({ default: m.TrafficAnalyticsPage })));
 const SecurityInsightsPage = lazy(() => import('./pages/SecurityInsightsPage').then(m => ({ default: m.SecurityInsightsPage })));
@@ -49,6 +51,7 @@ export function App() {
   return (
     <ErrorBoundary>
       <ToastProvider>
+        <TelemetryProvider>
         <Layout
           activeTab={activeTab}
           setActiveTab={setActiveTab}
@@ -63,6 +66,12 @@ export function App() {
               />
             )}
             {activeTab === 'topology' && <TopologyPage />}
+            {activeTab === 'tracer' && (
+              <PacketTracerPage
+                initialTarget={diagnosticTarget}
+                onNavigateToTraffic={() => setActiveTab('traffic')}
+              />
+            )}
             {activeTab === 'diagnostics' && (
               <DiagnosticsPage initialTarget={diagnosticTarget} />
             )}
@@ -75,6 +84,7 @@ export function App() {
             {activeTab === 'settings' && <SettingsPage />}
           </Suspense>
         </Layout>
+        </TelemetryProvider>
       </ToastProvider>
     </ErrorBoundary>
   );

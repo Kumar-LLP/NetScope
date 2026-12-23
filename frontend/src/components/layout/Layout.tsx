@@ -4,7 +4,7 @@ import { Topbar } from './Topbar';
 import { GlossaryDrawer } from '../common/GlossaryDrawer';
 import { GlobalSearchModal } from '../common/GlobalSearchModal';
 import { NotificationDrawer } from '../common/NotificationDrawer';
-import { useTelemetry } from '../../hooks/useTelemetry';
+import { useSharedTelemetry } from '../../hooks/TelemetryContext';
 import { api } from '../../services/api';
 import { DiscoveredDevice } from '../../types/network';
 
@@ -24,8 +24,9 @@ export const Layout: React.FC<LayoutProps> = ({
   const [glossaryOpen, setGlossaryOpen] = useState<boolean>(false);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
-  const { telemetry, isConnected } = useTelemetry();
+  const { telemetry, isConnected } = useSharedTelemetry();
 
   // Load devices for global search palette
   useEffect(() => {
@@ -55,12 +56,14 @@ export const Layout: React.FC<LayoutProps> = ({
   };
 
   return (
-    <div className="flex h-screen bg-cyber-bg text-cyber-text overflow-hidden">
+    <div className="flex h-screen w-full max-w-full bg-cyber-bg text-cyber-text overflow-hidden">
       {/* Sidebar Navigation */}
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         onOpenGlossary={() => setGlossaryOpen(true)}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
       {/* Main View Area */}
@@ -71,6 +74,7 @@ export const Layout: React.FC<LayoutProps> = ({
           onOpenGlossary={() => setGlossaryOpen(true)}
           onOpenSearch={() => setSearchOpen(true)}
           onOpenNotifications={() => setNotificationsOpen(true)}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
 
         {!isConnected && (
@@ -84,8 +88,8 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto p-6 bg-cyber-bg">
-          <div className="max-w-7xl mx-auto space-y-6">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 bg-cyber-bg">
+          <div className="max-w-7xl mx-auto min-w-0 space-y-6">
             {children}
           </div>
         </main>

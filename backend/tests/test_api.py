@@ -9,9 +9,12 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-# Isolate tests to a dedicated test database to protect production data
-TEST_DB_PATH = BASE_DIR / "data" / "test_isolated_netscope.db"
+# Isolate tests to a fresh temporary database migrated via Alembic to protect production data
+import tempfile
+_TEST_TMP_DIR = Path(tempfile.mkdtemp(prefix="netscope_pytest_"))
+TEST_DB_PATH = _TEST_TMP_DIR / "test_isolated_netscope.db"
 TEST_DB_URL = f"sqlite+aiosqlite:///{TEST_DB_PATH.as_posix()}"
+TEST_SYNC_DB_URL = f"sqlite:///{TEST_DB_PATH.as_posix()}"
 
 test_engine = create_async_engine(TEST_DB_URL, echo=False, connect_args={"check_same_thread": False})
 TestSessionLocal = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)
@@ -32,11 +35,18 @@ async def override_get_db():
 
 app.dependency_overrides[get_db] = override_get_db
 
+_alembic_upgraded = False
+
 @pytest_asyncio.fixture(autouse=True)
 async def setup_test_database():
-    TEST_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    global _alembic_upgraded
+    if not _alembic_upgraded:
+        from alembic import command
+        from alembic.config import Config
+        cfg = Config(str(BASE_DIR / "alembic.ini"))
+        cfg.set_main_option("sqlalchemy.url", TEST_SYNC_DB_URL)
+        command.upgrade(cfg, "head")
+        _alembic_upgraded = True
     yield
 
 @pytest.mark.asyncio
@@ -479,22 +489,25 @@ async def test_topology_read_only():
 
 @pytest.mark.asyncio
 async def test_gateway_baseline_mac_validation():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        # Invalid MAC formats must return HTTP 422
-        bad_macs = ["invalid-mac", "00:11:22", "ZZ:ZZ:ZZ:ZZ:ZZ:ZZ", "12-34-56-78-90", "12:34:56:78:90:12:34"]
-        for bad_mac in bad_macs:
-            res = await ac.post("/api/security/gateway-baseline/confirm", json={"baseline_mac": bad_mac})
-            assert res.status_code == 422, f"Expected 422 for malformed MAC: {bad_mac}"
-            assert "Malformed MAC address" in res.json()["detail"]
+    from unittest.mock import patch
+    mock_gw_ip = "192.168.1.1"
+    mock_gw_mac = "AA:BB:CC:DD:EE:01"
+    with patch("app.api.endpoints.get_default_gateway", return_value=mock_gw_ip), \
+         patch("app.api.endpoints.get_gateway_mac", return_value=mock_gw_mac):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            # Invalid MAC formats must return HTTP 422
+            bad_macs = ["invalid-mac", "00:11:22", "ZZ:ZZ:ZZ:ZZ:ZZ:ZZ", "12-34-56-78-90", "12:34:56:78:90:12:34"]
+            for bad_mac in bad_macs:
+                res = await ac.post("/api/security/gateway-baseline/confirm", json={"baseline_mac": bad_mac})
+                assert res.status_code == 422, f"Expected 422 for malformed MAC: {bad_mac}"
+                assert "Malformed MAC address" in res.json()["detail"]
 
-        # Valid format normalized to uppercase (using detected gateway MAC or default)
-        get_res = await ac.get("/api/security/gateway-baseline")
-        detected_mac = get_res.json().get("detected_mac")
-        if detected_mac:
-            valid_dashed = detected_mac.lower().replace(":", "-")
+            # Valid dashed format normalized to uppercase and confirmed against mocked gateway
+            valid_dashed = mock_gw_mac.lower().replace(":", "-")
             res_valid = await ac.post("/api/security/gateway-baseline/confirm", json={"baseline_mac": valid_dashed})
             assert res_valid.status_code == 200
-            assert res_valid.json()["baseline_mac"] == detected_mac.upper()
+            assert res_valid.json()["baseline_mac"] == mock_gw_mac
+            await ac.post("/api/security/gateway-baseline/reset")
 
 @pytest.mark.asyncio
 async def test_csv_formula_injection_sanitization():
@@ -954,8 +967,29 @@ async def test_database_persistence_error_propagation():
 
 
 @pytest.mark.asyncio
-async def test_database_backup_and_restore():
-    """Tests atomic database backup generation, backup listing, and validated restoration."""
+async def test_database_backup_and_restore(tmp_path, monkeypatch):
+    """Tests atomic database backup generation, backup listing, and validated restoration using an isolated temp DB."""
+    import sqlite3
+    from app.core.config import settings
+    from app.core import database as db_mod
+
+    temp_db = tmp_path / "netscope_backup_test.db"
+    conn = sqlite3.connect(str(temp_db))
+    conn.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY, note TEXT)")
+    conn.execute("INSERT INTO sample (note) VALUES ('isolated')")
+    conn.commit()
+    conn.close()
+
+    temp_backup_dir = tmp_path / "backups"
+    monkeypatch.setattr(settings, "SYNC_DATABASE_URL", f"sqlite:///{temp_db.as_posix()}")
+
+    orig_create = db_mod.create_database_backup
+    orig_list = db_mod.list_database_backups
+    orig_restore = db_mod.restore_database_backup
+    monkeypatch.setattr("app.api.endpoints.create_database_backup", lambda backup_dir=None: orig_create(backup_dir=temp_backup_dir))
+    monkeypatch.setattr("app.api.endpoints.list_database_backups", lambda backup_dir=None: orig_list(backup_dir=temp_backup_dir))
+    monkeypatch.setattr("app.api.endpoints.restore_database_backup", lambda name, backup_dir=None: orig_restore(name, backup_dir=temp_backup_dir))
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         # 1. Trigger online backup
         b_res = await ac.post("/api/database/backup")
@@ -1456,24 +1490,30 @@ def test_regression_packet_window_stats_and_bpf_or():
     assert or_analyzer.stats.total_packets == 1  # UDP filtered out
 
 
-def test_regression_backup_uniqueness_and_traversal():
-    """Verifies consecutive backups in the same second don't collide and traversal is blocked."""
-    import tempfile
+def test_regression_backup_uniqueness_and_traversal(tmp_path, monkeypatch):
+    """Verifies consecutive backups in the same second don't collide and traversal is blocked using an isolated temp DB."""
+    import sqlite3
     from pathlib import Path
+    from app.core.config import settings
     from app.core.database import create_database_backup, restore_database_backup
 
-    with tempfile.TemporaryDirectory() as tmp:
-        bdir = Path(tmp)
-        # Ensure source DB exists
-        b1 = create_database_backup(backup_dir=bdir)
-        b2 = create_database_backup(backup_dir=bdir)
-        assert b1["filename"] != b2["filename"]
-        assert Path(b1["path"]).exists()
-        assert Path(b2["path"]).exists()
+    temp_db = tmp_path / "source.db"
+    conn = sqlite3.connect(str(temp_db))
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(settings, "SYNC_DATABASE_URL", f"sqlite:///{temp_db.as_posix()}")
 
-        for bad in ("..\\netscope.db", "sub/backup.db", "evil\x00.db", ".."):
-            with pytest.raises(ValueError):
-                restore_database_backup(bad, backup_dir=bdir)
+    bdir = tmp_path / "backups"
+    b1 = create_database_backup(backup_dir=bdir)
+    b2 = create_database_backup(backup_dir=bdir)
+    assert b1["filename"] != b2["filename"]
+    assert Path(b1["path"]).exists()
+    assert Path(b2["path"]).exists()
+
+    for bad in ("..\\netscope.db", "sub/backup.db", "evil\x00.db", ".."):
+        with pytest.raises(ValueError):
+            restore_database_backup(bad, backup_dir=bdir)
 
 
 @pytest.mark.asyncio

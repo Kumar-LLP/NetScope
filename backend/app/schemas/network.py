@@ -43,6 +43,8 @@ class OverviewResponse(BaseModel):
     upload_kbps: float = 0.0
     health_score: int = 100
     connected_devices_count: int = 0
+    offline_devices_count: int = 0
+    stale_devices_count: int = 0
     jitter_ms: Optional[float] = None
     peak_download_kbps: float = 0.0
     peak_upload_kbps: float = 0.0
@@ -51,7 +53,7 @@ class OverviewResponse(BaseModel):
 
 class DeviceDiscoverRequest(BaseModel):
     cidr: Optional[str] = None
-    timeout_seconds: Optional[int] = Field(default=10, ge=1, le=60)
+    timeout_seconds: Optional[int] = Field(default=20, ge=1, le=60)
 
 class DeviceSchema(BaseModel):
     id: Optional[int] = None
@@ -66,6 +68,8 @@ class DeviceSchema(BaseModel):
     is_gateway: bool = False
     is_local_host: bool = False
     status: str = "online"
+    missed_scans: int = 0
+    evidence_type: Optional[str] = None
     response_time_ms: Optional[float] = None
     first_seen: Optional[datetime] = None
     last_seen: Optional[datetime] = None
@@ -90,8 +94,13 @@ class TopologyNodeData(BaseModel):
     label: str
     subLabel: Optional[str] = None
     ip: Optional[str] = None
+    ipv6: Optional[str] = None
     mac: Optional[str] = None
     vendor: Optional[str] = None
+    custom_name: Optional[str] = None
+    is_trusted: bool = False
+    device_id: Optional[int] = None
+    category: Optional[str] = None
     status: str = "online"
     nodeType: str # 'internet', 'gateway', 'host', 'device', 'dns'
 
@@ -111,6 +120,9 @@ class TopologyEdge(BaseModel):
 class TopologyResponse(BaseModel):
     nodes: List[TopologyNode]
     edges: List[TopologyEdge]
+    online_device_count: int = 0
+    stale_device_count: int = 0
+    offline_device_count: int = 0
 
 class PingRequest(BaseModel):
     target: str = Field(..., min_length=1, max_length=255)
@@ -507,6 +519,33 @@ class AlertNotificationSchema(BaseModel):
     created_at: Optional[datetime] = None
     acknowledged_at: Optional[datetime] = None
     resolved_at: Optional[datetime] = None
+
+
+class PresenceEventSchema(BaseModel):
+    event_type: str  # 'device_joined', 'device_left', 'device_updated'
+    timestamp: str
+    device_id: Optional[int] = None
+    ip: str
+    mac: Optional[str] = None
+    name: str
+    vendor: str = "Unknown"
+    status: str
+    previous_status: Optional[str] = None
+    summary: str
+
+
+class PresenceStatusResponse(BaseModel):
+    enabled: bool = True
+    paused: bool = False
+    scanning: bool = False
+    interval_seconds: float = 20.0
+    offline_threshold: int = 3
+    last_scanned_at: Optional[str] = None
+    last_scan_status: Optional[str] = None
+    last_scan_duration_seconds: Optional[float] = None
+    last_scanned_cidr: Optional[str] = None
+    last_error: Optional[str] = None
+    recent_events: List[PresenceEventSchema] = Field(default_factory=list)
 
 
 class AlertPreferencesSchema(BaseModel):

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { NetworkOverview, NetworkInterface } from '../types/network';
-import { useTelemetry } from '../hooks/useTelemetry';
+import { useSharedTelemetry } from '../hooks/TelemetryContext';
 import { StatCard } from '../components/common/StatCard';
 import { Badge } from '../components/common/Badge';
 import {
@@ -29,19 +29,21 @@ export const OverviewPage: React.FC = () => {
   const [overview, setOverview] = useState<NetworkOverview | null>(null);
   const [interfaces, setInterfaces] = useState<NetworkInterface[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const { history, telemetry } = useTelemetry();
+  const [error, setError] = useState<string | null>(null);
+  const { history, telemetry } = useSharedTelemetry();
 
   const fetchOverview = async () => {
     try {
       setLoading(true);
+      setError(null);
       const [ovData, ifData] = await Promise.all([
         api.getOverview(),
         api.getInterfaces()
       ]);
       setOverview(ovData);
       setInterfaces(ifData);
-    } catch (err) {
-      console.error('Failed to load overview:', err);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load network overview from backend.');
     } finally {
       setLoading(false);
     }
@@ -56,26 +58,50 @@ export const OverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Top Banner with Title & Refresh */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-cyber-border">
-        <div>
-          <h1 className="text-xl font-bold text-cyber-text tracking-tight flex items-center gap-2">
-            Network Operations Center
-            <Badge variant="cyan">Real-time Telemetry</Badge>
-          </h1>
-          <p className="text-xs text-cyber-subtext mt-1">
-            Live physical and logical topology monitoring for host machine
-          </p>
+      {/* Overview Header with Earth at night photo (header only, dark overlay for WCAG AA contrast) */}
+      <div className="relative overflow-hidden rounded-xl border border-cyber-border bg-cyber-surface">
+        <img
+          src="/overview-header.jpg"
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-45"
+        />
+        <div
+          className="absolute inset-0"
+          style={{ background: 'linear-gradient(90deg, rgba(11,15,23,0.92) 0%, rgba(11,15,23,0.72) 55%, rgba(11,15,23,0.88) 100%)' }}
+          aria-hidden="true"
+        />
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-6 sm:px-6 sm:py-7">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-semibold text-cyber-text tracking-tight flex flex-wrap items-center gap-2.5">
+              Network Overview
+              <Badge variant="cyan">Live Monitor</Badge>
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-xl">
+              Real-time health, gateway status, throughput, and detected devices on your active local network.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={fetchOverview}
+            disabled={loading}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-cyber-card/90 border border-cyber-border hover:border-cyber-cyan text-xs font-medium text-cyber-text transition-colors self-start sm:self-auto disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyber-cyan' : ''}`} />
+            <span>Refresh Metrics</span>
+          </button>
         </div>
-        <button
-          onClick={fetchOverview}
-          disabled={loading}
-          className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-cyber-card border border-cyber-border hover:border-cyber-cyan text-xs font-medium text-cyber-text transition-colors self-start sm:self-auto disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyber-cyan' : ''}`} />
-          <span>Refresh Metrics</span>
-        </button>
       </div>
+
+      {/* Error banner */}
+      {error && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+          <span>Unable to reach backend: {error}</span>
+          <button onClick={fetchOverview} className="underline hover:text-rose-200 flex-shrink-0">
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Primary KPI Metrics Grid */}
       {loading && !overview ? (
@@ -128,11 +154,15 @@ export const OverviewPage: React.FC = () => {
           />
 
           <StatCard
-            title="Connected LAN Devices"
+            title="Online Devices"
             value={overview?.connected_devices_count ?? 0}
-            subtitle={overview?.total_outages ? `Outages: ${overview.total_outages} logged` : "Subnet Device Inventory"}
+            subtitle={
+              (overview?.offline_devices_count || 0) > 0 || (overview?.stale_devices_count || 0) > 0
+                ? `${overview?.stale_devices_count ?? 0} stale • ${overview?.offline_devices_count ?? 0} offline`
+                : 'Physical devices online'
+            }
             icon={Cpu}
-            variant="purple"
+            variant="cyan"
           />
         </div>
       )}
@@ -141,12 +171,12 @@ export const OverviewPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Real-time Throughput Visualizer */}
         <div className="lg:col-span-2 bg-cyber-card border border-cyber-border rounded-xl p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="text-sm font-semibold text-cyber-text">Real-Time Bandwidth Utilization</h3>
               <p className="text-xs text-cyber-subtext">Live 1Hz streaming throughput (KB/s)</p>
             </div>
-            <div className="flex items-center gap-3 text-xs font-mono">
+            <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
               <span className="flex items-center gap-1.5 text-cyan-400">
                 <span className="w-2 h-2 rounded-full bg-cyan-400" />
                 Down: {telemetry?.bandwidth.download_formatted || '0 KB/s'}
@@ -244,10 +274,11 @@ export const OverviewPage: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex justify-between py-1.5 border-b border-cyber-border/60">
-              <span className="text-cyber-subtext">Peak Throughput</span>
-              <span className="font-mono text-cyber-text">
-                ↓ {overview?.peak_download_kbps || 0} KB/s • ↑ {overview?.peak_upload_kbps || 0} KB/s
+            <div className="flex justify-between items-start gap-3 py-1.5 border-b border-cyber-border/60">
+              <span className="text-cyber-subtext whitespace-nowrap">Peak Throughput</span>
+              <span className="font-mono text-cyber-text text-right leading-snug">
+                <span className="block">Down: {overview?.peak_download_kbps || 0} KB/s</span>
+                <span className="block text-cyber-subtext">Up: {overview?.peak_upload_kbps || 0} KB/s</span>
               </span>
             </div>
 
@@ -281,7 +312,7 @@ export const OverviewPage: React.FC = () => {
       </div>
 
       {/* Network Interfaces List */}
-      <div className="bg-cyber-card border border-cyber-border rounded-xl p-5">
+      <div className="bg-cyber-card border border-cyber-border rounded-xl p-4 sm:p-5 overflow-hidden">
         <h3 className="text-sm font-semibold text-cyber-text mb-4">
           All Detected Host Interfaces ({interfaces.length})
         </h3>

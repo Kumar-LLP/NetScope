@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from app.core.config import settings
 from app.network.interfaces import get_active_interface_ip, calculate_cidr, get_network_interfaces
 from app.network.gateway import get_default_gateway, get_gateway_mac
-from app.network.vendor import lookup_vendor
+from app.network.vendor import lookup_vendor, normalize_mac
 from app.schemas.network import DeviceSchema, DeviceDiscoverResponse
 
 class DiscoverySession:
@@ -42,6 +42,12 @@ def get_discovery_progress(scan_id: Optional[str] = None) -> Dict[str, Any]:
         if scan_id is None or _active_session.scan_id == scan_id:
             return _active_session.get_progress()
     return {"scan_id": None, "scanned": 0, "total": 0, "status": "idle"}
+
+def is_discovery_running() -> bool:
+    """Returns True if a discovery sweep is currently active."""
+    global _active_session
+    return bool(_active_session and _active_session.status == "scanning")
+
 
 def stop_discovery(scan_id: Optional[str] = None):
     """Signals the running discovery sweep to cancel immediately."""
@@ -115,52 +121,126 @@ def is_network_authorized(net: ipaddress.IPv4Network) -> Tuple[bool, str]:
         "or explicitly configured authorized scopes."
     )
 
-def get_arp_table(target_network: Optional[ipaddress.IPv4Network] = None) -> Dict[str, str]:
-    """
-    Parses the operating system's ARP cache.
-    Restricts results strictly to the authorized target network when provided.
-    Returns mapping of {ip_address: mac_address}.
-    """
-    arp_entries: Dict[str, str] = {}
+def _filter_and_store_arp_entry(
+    arp_entries: Dict[str, Tuple[str, str]],
+    ip: str,
+    raw_mac: str,
+    state: str,
+    target_network: Optional[ipaddress.IPv4Network] = None,
+) -> None:
+    mac = normalize_mac(raw_mac)
+    if not mac or mac.startswith("FF:FF") or mac == "00:00:00:00:00:00":
+        return
+    upper_state = state.upper()
+    if upper_state in ("FAILED", "INCOMPLETE"):
+        return
     try:
-        res = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=3)
-        for line in res.stdout.splitlines():
-            line = line.strip()
-            match = re.search(
-                r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s+([0-9a-fA-F]{2}[:-][0-9a-fA-F]{2}[:-][0-9a-fA-F]{2}[:-][0-9a-fA-F]{2}[:-][0-9a-fA-F]{2}[:-][0-9a-fA-F]{2})",
-                line
-            )
-            if match:
-                ip = match.group(1)
-                mac = match.group(2).replace("-", ":").upper()
-                if not mac.startswith("FF:FF") and not mac == "00:00:00:00:00:00":
-                    try:
-                        ip_obj = ipaddress.IPv4Address(ip)
-                        if ip_obj.is_multicast or ip_obj.is_loopback:
+        ip_obj = ipaddress.IPv4Address(ip)
+        if ip_obj.is_multicast or ip_obj.is_loopback:
+            return
+        if target_network is not None:
+            if ip_obj not in target_network:
+                return
+            if ip_obj == target_network.broadcast_address or ip_obj == target_network.network_address:
+                return
+    except Exception:
+        return
+    arp_entries[ip] = (mac, upper_state or "UNKNOWN")
+
+
+def get_arp_table_with_states(
+    target_network: Optional[ipaddress.IPv4Network] = None,
+) -> Dict[str, Tuple[str, str]]:
+    """
+    Parses the operating system's ARP / neighbor cache cross-platform.
+    - Windows: `arp -a`
+    - Linux: `ip neigh show` (reads neighbor state; skips FAILED/INCOMPLETE; falls back to `arp -an`)
+    - macOS: `arp -an` (zero-pads single-digit MAC octets like 'aa:b:c:dd:e:1')
+
+    Returns mapping of {ip_address: (normalized_mac, state)}.
+    State is uppercase (e.g. 'REACHABLE', 'STALE', 'DELAY', 'PROBE', 'PERMANENT', 'DYNAMIC', 'STATIC', 'UNKNOWN').
+    """
+    arp_entries: Dict[str, Tuple[str, str]] = {}
+    os_name = platform.system().lower()
+    mac_re = r"([0-9a-fA-F]{1,2}[:-][0-9a-fA-F]{1,2}[:-][0-9a-fA-F]{1,2}[:-][0-9a-fA-F]{1,2}[:-][0-9a-fA-F]{1,2}[:-][0-9a-fA-F]{1,2})"
+
+    try:
+        if os_name == "windows":
+            res = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=3)
+            for line in res.stdout.splitlines():
+                line = line.strip()
+                match = re.search(rf"(\d{{1,3}}(?:\.\d{{1,3}}){{3}})\s+{mac_re}(?:\s+(\w+))?", line)
+                if match:
+                    ip, raw_mac, entry_type = match.group(1), match.group(2), match.group(3) or "DYNAMIC"
+                    _filter_and_store_arp_entry(arp_entries, ip, raw_mac, entry_type, target_network)
+        elif os_name == "darwin":
+            res = subprocess.run(["arp", "-an"], capture_output=True, text=True, timeout=3)
+            for line in res.stdout.splitlines():
+                line = line.strip()
+                if "(incomplete)" in line.lower():
+                    continue
+                match = re.search(rf"\((\d{{1,3}}(?:\.\d{{1,3}}){{3}})\)\s+at\s+{mac_re}", line)
+                if match:
+                    ip, raw_mac = match.group(1), match.group(2)
+                    state = "PERMANENT" if "permanent" in line.lower() else "STALE"
+                    _filter_and_store_arp_entry(arp_entries, ip, raw_mac, state, target_network)
+        else:
+            # Linux: prefer `ip neigh show` which includes neighbor reachability state
+            used_ip_neigh = False
+            try:
+                res = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True, timeout=3)
+                if res.returncode == 0 and res.stdout is not None:
+                    used_ip_neigh = True
+                    for line in res.stdout.splitlines():
+                        line = line.strip()
+                        if not line:
                             continue
-                        if target_network is not None:
-                            if ip_obj not in target_network:
-                                continue
-                            # Exclude true network and broadcast addresses for this specific subnet size
-                            if ip_obj == target_network.broadcast_address or ip_obj == target_network.network_address:
-                                continue
-                    except Exception:
-                        continue
-                    arp_entries[ip] = mac
+                        parts = line.split()
+                        state = parts[-1].upper() if parts else "UNKNOWN"
+                        if state in ("FAILED", "INCOMPLETE") or "lladdr" not in parts:
+                            continue
+                        match = re.search(rf"^(\d{{1,3}}(?:\.\d{{1,3}}){{3}})\s+.*\blladdr\s+{mac_re}", line)
+                        if match:
+                            _filter_and_store_arp_entry(arp_entries, match.group(1), match.group(2), state, target_network)
+            except FileNotFoundError:
+                used_ip_neigh = False
+
+            if not used_ip_neigh or not arp_entries:
+                try:
+                    res = subprocess.run(["arp", "-an"], capture_output=True, text=True, timeout=3)
+                    for line in res.stdout.splitlines():
+                        line = line.strip()
+                        if "<incomplete>" in line.lower() or "(incomplete)" in line.lower():
+                            continue
+                        match = re.search(rf"\((\d{{1,3}}(?:\.\d{{1,3}}){{3}})\)\s+at\s+{mac_re}", line)
+                        if match:
+                            state = "PERMANENT" if "perm" in line.lower() else "STALE"
+                            _filter_and_store_arp_entry(arp_entries, match.group(1), match.group(2), state, target_network)
+                except Exception:
+                    pass
     except Exception:
         pass
     return arp_entries
 
+
+def get_arp_table(target_network: Optional[ipaddress.IPv4Network] = None) -> Dict[str, str]:
+    """
+    Parses the operating system's ARP / neighbor cache.
+    Restricts results strictly to the authorized target network when provided.
+    Returns mapping of {ip_address: normalized_mac_address}.
+    """
+    return {ip: mac for ip, (mac, _state) in get_arp_table_with_states(target_network).items()}
+
 def get_ipv6_neighbors() -> Dict[str, Dict[str, Any]]:
     """
     Interrogates the operating system's IPv6 neighbor cache (NDP table)
-    using netsh (Windows) or ip -6 neigh (Linux).
-    Returns mapping of {ipv6_address: {"mac": mac_address, "is_router": bool, "vendor": str}}.
+    using netsh (Windows), ndp -an (macOS), or ip -6 neigh (Linux).
+    Returns mapping of {ipv6_address: {"mac": mac_address, "is_router": bool, "vendor": str, "state": str}}.
     """
     neighbors: Dict[str, Dict[str, Any]] = {}
-    is_win = platform.system().lower() == "windows"
+    os_name = platform.system().lower()
     try:
-        if is_win:
+        if os_name == "windows":
             res = subprocess.run(
                 ["netsh", "interface", "ipv6", "show", "neighbors"],
                 capture_output=True,
@@ -175,8 +255,11 @@ def get_ipv6_neighbors() -> Dict[str, Dict[str, Any]]:
                 m = pattern.search(line)
                 if m:
                     ip_str = m.group(1)
-                    mac_str = m.group(2).replace("-", ":").upper()
-                    if mac_str.startswith("00:00") or mac_str.startswith("33:33"):
+                    mac_str = normalize_mac(m.group(2))
+                    state = m.group(3).upper()
+                    if not mac_str or mac_str.startswith("00:00") or mac_str.startswith("33:33"):
+                        continue
+                    if state in ("INCOMPLETE", "UNREACHABLE"):
                         continue
                     try:
                         ip_obj = ipaddress.IPv6Address(ip_str)
@@ -185,7 +268,33 @@ def get_ipv6_neighbors() -> Dict[str, Dict[str, Any]]:
                         neighbors[str(ip_obj)] = {
                             "mac": mac_str,
                             "is_router": "router" in line.lower(),
-                            "vendor": lookup_vendor(mac_str)
+                            "vendor": lookup_vendor(mac_str),
+                            "state": state,
+                        }
+                    except Exception:
+                        continue
+        elif os_name == "darwin":
+            res = subprocess.run(["ndp", "-an"], capture_output=True, text=True, timeout=3)
+            pattern = re.compile(
+                r"^([0-9a-fA-F:]+)(?:%\S+)?\s+([0-9a-fA-F]{1,2}(?::[0-9a-fA-F]{1,2}){5})\s+\S+\s+\S+\s+(\S+)",
+                re.IGNORECASE,
+            )
+            for line in res.stdout.splitlines():
+                m = pattern.search(line.strip())
+                if m:
+                    ip_str = m.group(1)
+                    mac_str = normalize_mac(m.group(2))
+                    if not mac_str or mac_str.startswith("00:00") or mac_str.startswith("33:33"):
+                        continue
+                    try:
+                        ip_obj = ipaddress.IPv6Address(ip_str)
+                        if ip_obj.is_multicast or ip_obj.is_loopback:
+                            continue
+                        neighbors[str(ip_obj)] = {
+                            "mac": mac_str,
+                            "is_router": line.rstrip().endswith("R"),
+                            "vendor": lookup_vendor(mac_str),
+                            "state": "REACHABLE" if line.strip().split()[-1] != "E" else "STALE",
                         }
                     except Exception:
                         continue
@@ -201,11 +310,15 @@ def get_ipv6_neighbors() -> Dict[str, Dict[str, Any]]:
                 re.IGNORECASE
             )
             for line in res.stdout.splitlines():
+                parts = line.strip().split()
+                state = parts[-1].upper() if parts else "UNKNOWN"
+                if state in ("FAILED", "INCOMPLETE"):
+                    continue
                 m = pattern.search(line)
                 if m:
                     ip_str = m.group(1)
-                    mac_str = m.group(2).upper()
-                    if mac_str.startswith("00:00") or mac_str.startswith("33:33"):
+                    mac_str = normalize_mac(m.group(2))
+                    if not mac_str or mac_str.startswith("00:00") or mac_str.startswith("33:33"):
                         continue
                     try:
                         ip_obj = ipaddress.IPv6Address(ip_str)
@@ -214,7 +327,8 @@ def get_ipv6_neighbors() -> Dict[str, Dict[str, Any]]:
                         neighbors[str(ip_obj)] = {
                             "mac": mac_str,
                             "is_router": "router" in line.lower(),
-                            "vendor": lookup_vendor(mac_str)
+                            "vendor": lookup_vendor(mac_str),
+                            "state": state,
                         }
                     except Exception:
                         continue
@@ -222,29 +336,38 @@ def get_ipv6_neighbors() -> Dict[str, Dict[str, Any]]:
         pass
     return neighbors
 
-def ping_host_fast(ip: str, timeout_ms: int = 150) -> Optional[float]:
+def ping_host_fast(ip: str, timeout_ms: int = 1000, retries: int = 1) -> Optional[float]:
     """
-    Executes a fast ping probe to wake up the host and populate the OS ARP table.
+    Executes a cross-platform ICMP ping probe with per-OS timeout flags:
+    - Windows: -w <ms>
+    - Linux:   -W <seconds>
+    - macOS:   -W <ms>
+    Uses ~1s timeout and optional retry so sleeping phones in Wi-Fi power-save can reply.
     """
-    is_win = platform.system().lower() == "windows"
-    cmd = (
-        ["ping", "-n", "1", "-w", str(timeout_ms), ip]
-        if is_win
-        else ["ping", "-c", "1", "-W", "1", ip]
-    )
-    start = time.perf_counter()
-    try:
-        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.3)
-        if proc.returncode == 0:
-            return round((time.perf_counter() - start) * 1000, 2)
-    except Exception:
-        pass
+    os_name = platform.system().lower()
+    if os_name == "windows":
+        cmd = ["ping", "-n", "1", "-w", str(timeout_ms), ip]
+    elif os_name == "darwin":
+        cmd = ["ping", "-c", "1", "-W", str(max(100, timeout_ms)), ip]
+    else:
+        cmd = ["ping", "-c", "1", "-W", str(max(1, round(timeout_ms / 1000))), ip]
+
+    proc_timeout = max(1.5, (timeout_ms / 1000.0) + 0.5)
+    attempts = max(1, 1 + retries)
+    for _ in range(attempts):
+        start = time.perf_counter()
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=proc_timeout)
+            if proc.returncode == 0:
+                return round((time.perf_counter() - start) * 1000, 2)
+        except Exception:
+            pass
     return None
 
 async def async_probe_host(ip: str, cancel_event: asyncio.Event) -> Optional[float]:
     """
     Tries async TCP connect to common service ports (takes ~1-5ms if alive or rejected),
-    falling back to threaded ping if needed.
+    falling back to threaded ping (~1s timeout, 1 retry) for hosts that drop TCP probes (e.g. phones).
     """
     start = time.perf_counter()
     for port in (80, 443, 135):
@@ -253,7 +376,7 @@ async def async_probe_host(ip: str, cancel_event: asyncio.Event) -> Optional[flo
         try:
             _, writer = await asyncio.wait_for(
                 asyncio.open_connection(ip, port),
-                timeout=0.10
+                timeout=0.15
             )
             writer.close()
             await writer.wait_closed()
@@ -266,7 +389,7 @@ async def async_probe_host(ip: str, cancel_event: asyncio.Event) -> Optional[flo
     if cancel_event.is_set():
         return None
 
-    return await asyncio.to_thread(ping_host_fast, ip, 150)
+    return await asyncio.to_thread(ping_host_fast, ip, 1000, 1)
 
 async def resolve_hostname_safe(ip: str) -> Optional[str]:
     """
@@ -291,7 +414,7 @@ async def discover_devices(
 
     # Validate target network or resolve active default interface
     if not target_cidr:
-        interfaces = get_network_interfaces()
+        interfaces = await asyncio.to_thread(get_network_interfaces)
         def_iface = next((i for i in interfaces if i.is_default and i.ip_address and i.is_up and not i.ip_address.startswith("127.")), None)
         if def_iface and def_iface.ip_address:
             target_cidr, _ = calculate_cidr(def_iface.ip_address, def_iface.netmask)
@@ -332,13 +455,15 @@ async def discover_devices(
         _active_session = session
 
     start_time = time.perf_counter()
-    active_ip = get_active_interface_ip()
-    gateway_ip = get_default_gateway()
-    gateway_mac = get_gateway_mac(gateway_ip)
+    active_ip = await asyncio.to_thread(get_active_interface_ip)
+    gateway_ip = await asyncio.to_thread(get_default_gateway)
+    gateway_mac = await asyncio.to_thread(get_gateway_mac, gateway_ip) if gateway_ip else None
 
     # Restrict ARP lookup strictly to target network
-    initial_arp = get_arp_table(target_network=network)
-    semaphore = asyncio.Semaphore(50)
+    initial_arp = await asyncio.to_thread(get_arp_table_with_states, network)
+    # Bounded concurrency: 96 concurrent probes allow a full /24 (254 hosts) with 1s ping + retry
+    # to complete well inside the 20s default scan timeout while avoiding flooding.
+    semaphore = asyncio.Semaphore(96)
 
     alive_ips: Dict[str, Optional[float]] = {}
 
@@ -383,16 +508,16 @@ async def discover_devices(
             if rtt is not None:
                 alive_ips[ip_str] = rtt
 
-    # Refresh ARP cache restricted to target network
-    refreshed_arp = {**initial_arp, **get_arp_table(target_network=network)}
+    # Refresh ARP cache restricted to target network (preserving neighbor reachability state)
+    fresh_arp_states = await asyncio.to_thread(get_arp_table_with_states, network)
+    combined_arp_states = {**initial_arp, **fresh_arp_states}
+    refreshed_arp = {ip: mac for ip, (mac, _state) in combined_arp_states.items()}
 
-    # Ensure default gateway and local host are included if within this network
-    if gateway_ip:
+    # Ensure default gateway and local host are included if within this network (only with MAC if known)
+    if gateway_ip and gateway_mac:
         try:
             if ipaddress.IPv4Address(gateway_ip) in network:
-                alive_ips.setdefault(gateway_ip, 1.2)
-                if gateway_mac:
-                    refreshed_arp[gateway_ip] = gateway_mac
+                refreshed_arp[gateway_ip] = gateway_mac
         except Exception:
             pass
 
@@ -427,6 +552,7 @@ async def discover_devices(
             continue
 
         mac = refreshed_arp.get(ip_str)
+        neigh_state = combined_arp_states.get(ip_str, (None, ""))[1].upper()
         is_gw = (ip_str == gateway_ip)
         is_local = (ip_str == active_ip)
 
@@ -434,11 +560,21 @@ async def discover_devices(
         hostname = hostname_map.get(ip_str)
         rtt = alive_ips.get(ip_str)
 
-        # Evidence-based status: online only if confirmed responding to probes, or local/gateway
-        if ip_str in alive_ips or is_local or is_gw:
+        # Evidence-based status: online only from fresh probe reply, confirmed reachable neighbor state, or local host itself.
+        # Old ARP entries alone (STALE/UNKNOWN/DYNAMIC without reply) are marked 'stale'.
+        has_confirmed_neighbor = neigh_state in ("REACHABLE", "DELAY", "PROBE")
+        if is_local:
             status_val = "online"
+            ev_type = "local_host"
+        elif ip_str in alive_ips:
+            status_val = "online"
+            ev_type = "probe_reply"
+        elif has_confirmed_neighbor:
+            status_val = "online"
+            ev_type = "neighbor_reachable"
         else:
             status_val = "stale"
+            ev_type = "arp_stale"
 
         devices.append(
             DeviceSchema(
@@ -449,6 +585,7 @@ async def discover_devices(
                 is_gateway=is_gw,
                 is_local_host=is_local,
                 status=status_val,
+                evidence_type=ev_type,
                 response_time_ms=rtt,
                 first_seen=now,
                 last_seen=now,
@@ -462,16 +599,20 @@ async def discover_devices(
             known_macs = {d.mac for d in devices if d.mac}
             for ipv6_addr, info in ipv6_neighbors.items():
                 if info["mac"] not in known_macs:
+                    ip_str = ipv6_addr
+                    neigh_v6_state = str(info.get("state", "")).upper()
+                    v6_status = "online" if neigh_v6_state in ("REACHABLE", "DELAY", "PROBE") else "stale"
                     devices.append(
                         DeviceSchema(
-                            ip=ipv6_addr,
+                            ip=ip_str,
                             mac=info["mac"],
                             vendor=info["vendor"],
                             hostname=None,
                             is_gateway=info["is_router"],
                             is_local_host=False,
-                            status="online",
-                            response_time_ms=1.5,
+                            status=v6_status,
+                            evidence_type="neighbor_reachable" if v6_status == "online" else "arp_stale",
+                            response_time_ms=None,
                             first_seen=now,
                             last_seen=now
                         )

@@ -36,6 +36,8 @@ export interface NetworkOverview {
   upload_kbps: number;
   health_score: number;
   connected_devices_count: number;
+  offline_devices_count?: number;
+  stale_devices_count?: number;
   jitter_ms?: number | null;
   peak_download_kbps?: number;
   peak_upload_kbps?: number;
@@ -56,9 +58,38 @@ export interface DiscoveredDevice {
   is_gateway: boolean;
   is_local_host: boolean;
   status: string;
+  missed_scans?: number;
+  evidence_type?: string | null;
   response_time_ms: number | null;
   first_seen?: string;
   last_seen?: string;
+}
+
+export interface PresenceEvent {
+  event_type: 'device_joined' | 'device_left' | 'device_updated';
+  timestamp: string;
+  device_id?: number | null;
+  ip: string;
+  mac?: string | null;
+  name: string;
+  vendor: string;
+  status: string;
+  previous_status?: string | null;
+  summary: string;
+}
+
+export interface PresenceStatus {
+  enabled: boolean;
+  paused: boolean;
+  scanning: boolean;
+  interval_seconds: number;
+  offline_threshold: number;
+  last_scanned_at: string | null;
+  last_scan_status: string | null;
+  last_scan_duration_seconds: number | null;
+  last_scanned_cidr: string | null;
+  last_error: string | null;
+  recent_events: PresenceEvent[];
 }
 
 export interface DeviceUpdateRequest {
@@ -92,8 +123,13 @@ export interface TopologyNodeData {
   label: string;
   subLabel?: string;
   ip?: string;
-  mac?: string;
+  ipv6?: string | null;
+  mac?: string | null;
   vendor?: string;
+  custom_name?: string | null;
+  is_trusted?: boolean;
+  device_id?: number | null;
+  category?: string | null;
   status: string;
   nodeType: 'internet' | 'gateway' | 'host' | 'device' | 'dns';
 }
@@ -116,6 +152,9 @@ export interface TopologyEdge {
 export interface TopologyResponse {
   nodes: TopologyNode[];
   edges: TopologyEdge[];
+  online_device_count?: number;
+  stale_device_count?: number;
+  offline_device_count?: number;
 }
 
 export interface PingResponse {
@@ -149,6 +188,8 @@ export interface TracerouteResponse {
   target: string;
   total_hops: number;
   hops: TracerouteHop[];
+  status?: 'completed' | 'timed_out' | 'error' | string;
+  error_message?: string | null;
 }
 
 export interface IPInfoResponse {

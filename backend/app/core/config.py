@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     ]
 
     TELEMETRY_INTERVAL_SECONDS: float = 1.5
+    DISCOVERY_INTERVAL_SECONDS: float = 20.0
+    PRESENCE_MONITOR_ENABLED: bool = True
+    OFFLINE_MISSED_SCAN_THRESHOLD: int = 3
     MAX_CONCURRENT_PORT_SCANS: int = 30
     ENABLE_SECURITY_HEADERS: bool = True
     DEFAULT_INTERFACE: Optional[str] = None
