@@ -30,7 +30,17 @@ function formatSecondsAgo(iso: string | null, nowMs: number): string {
   return `Last scanned ${Math.floor(mins / 60)}h ago`;
 }
 
-export const TopologyPage: React.FC = () => {
+interface TopologyPageProps {
+  onNavigateToPing?: (ip: string) => void;
+  onNavigateToPortScan?: (ip: string) => void;
+  onNavigateToTrace?: (ip: string) => void;
+}
+
+export const TopologyPage: React.FC<TopologyPageProps> = ({
+  onNavigateToPing,
+  onNavigateToPortScan,
+  onNavigateToTrace
+}) => {
   const [topology, setTopology] = useState<TopologyResponse | null>(null);
   const [presence, setPresence] = useState<PresenceStatus | null>(null);
   const [events, setEvents] = useState<PresenceEvent[]>([]);
@@ -41,12 +51,12 @@ export const TopologyPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'stale' | 'offline'>('all');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  const { isConnected, reconnectCount, lastPresenceEvent, presenceWsStatus } = useSharedTelemetry();
+  const { telemetry, isConnected, reconnectCount, lastPresenceEvent, presenceWsStatus } = useSharedTelemetry();
   const { addToast } = useToast();
 
-  const fetchTopologyAndPresence = useCallback(async () => {
+  const fetchTopologyAndPresence = useCallback(async (silent: boolean = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const [topoData, presData] = await Promise.all([
         api.getTopology(),
@@ -60,14 +70,35 @@ export const TopologyPage: React.FC = () => {
     } catch (err: any) {
       setError(err?.message || 'Unable to load network topology from backend.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   // Initial fetch + resync after WebSocket reconnect
   useEffect(() => {
-    fetchTopologyAndPresence();
+    fetchTopologyAndPresence(false);
   }, [fetchTopologyAndPresence, reconnectCount]);
+
+  // Silent periodic refresh (every 15s) to keep upstream DNS/WAN latency live without resetting layout
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (!presence?.paused) {
+        fetchTopologyAndPresence(true);
+      }
+    }, 15000);
+    return () => clearInterval(id);
+  }, [fetchTopologyAndPresence, presence?.paused]);
+
+  // Refresh immediately if telemetry reports upstream connectivity or gateway state flipped
+  const lastConnStateRef = React.useRef<string>('');
+  useEffect(() => {
+    if (!telemetry) return;
+    const key = `${telemetry.is_connected}:${telemetry.gateway_connected}`;
+    if (lastConnStateRef.current && lastConnStateRef.current !== key) {
+      fetchTopologyAndPresence(true);
+    }
+    lastConnStateRef.current = key;
+  }, [telemetry?.is_connected, telemetry?.gateway_connected, fetchTopologyAndPresence]);
 
   // Live 1s ticker for "last scanned X seconds ago"
   useEffect(() => {
@@ -271,7 +302,7 @@ export const TopologyPage: React.FC = () => {
           <p className="text-sm font-semibold text-cyber-text">Failed to load topology</p>
           <p className="text-xs text-cyber-subtext max-w-md">{error}</p>
           <button
-            onClick={fetchTopologyAndPresence}
+            onClick={() => fetchTopologyAndPresence(false)}
             className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyber-surface border border-cyber-border hover:border-cyber-cyan text-xs font-medium text-cyber-text"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -286,7 +317,7 @@ export const TopologyPage: React.FC = () => {
             Run a local subnet discovery scan or wait for the background monitor to detect devices on your Wi-Fi.
           </p>
           <button
-            onClick={fetchTopologyAndPresence}
+            onClick={() => fetchTopologyAndPresence(false)}
             className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyber-surface border border-cyber-border hover:border-cyber-cyan text-xs font-medium text-cyber-text"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -298,21 +329,73 @@ export const TopologyPage: React.FC = () => {
           {error && (
             <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
               <span>Refresh failed: {error}</span>
-              <button onClick={fetchTopologyAndPresence} className="underline hover:text-rose-200">
+              <button onClick={() => fetchTopologyAndPresence(false)} className="underline hover:text-rose-200">
                 Retry
               </button>
             </div>
           )}
+
+          {/* Live Hierarchical Upstream Chain Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-cyber-card border border-cyber-border text-xs font-mono">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-1 rounded bg-cyber-bg border border-cyber-border text-slate-200">
+                {topology.connected_devices_to_router ?? Math.max(0, topology.online_device_count || 0)} Devices
+              </span>
+              <span className="text-slate-500">&harr;</span>
+              <span className={`px-2 py-1 rounded border ${
+                topology.gateway_status === 'online'
+                  ? 'bg-sky-950/50 border-sky-700/50 text-sky-300'
+                  : topology.gateway_status === 'degraded'
+                  ? 'bg-amber-950/40 border-amber-700/50 text-amber-300'
+                  : 'bg-rose-950/40 border-rose-700/50 text-rose-300'
+              }`}>
+                Router {topology.gateway_ip || 'N/A'}
+                {typeof topology.gateway_latency_ms === 'number' ? ` (${topology.gateway_latency_ms.toFixed(0)}ms)` : ''}
+              </span>
+              <span className="text-slate-500">&harr;</span>
+              <span className={`px-2 py-1 rounded border ${
+                topology.dns_probes && topology.dns_probes.some((p) => p.status === 'online')
+                  ? 'bg-sky-950/40 border-sky-700/40 text-sky-200'
+                  : topology.dns_probes && topology.dns_probes.some((p) => p.status === 'degraded')
+                  ? 'bg-amber-950/40 border-amber-700/50 text-amber-300'
+                  : 'bg-rose-950/40 border-rose-700/50 text-rose-300'
+              }`}>
+                DNS {topology.dns_servers && topology.dns_servers.length > 0 ? topology.dns_servers[0] : 'None'}
+                {topology.dns_servers && topology.dns_servers.length > 1 ? ` +${topology.dns_servers.length - 1}` : ''}
+              </span>
+              <span className="text-slate-500">&harr;</span>
+              <span className={`px-2 py-1 rounded border ${
+                topology.internet_connected
+                  ? (topology.internet_packet_loss_pct || 0) > 0
+                    ? 'bg-amber-950/40 border-amber-700/50 text-amber-300'
+                    : 'bg-emerald-950/40 border-emerald-700/50 text-emerald-300'
+                  : 'bg-rose-950/40 border-rose-700/50 text-rose-300'
+              }`}>
+                Internet {topology.internet_connected ? 'Online' : 'Offline'}
+                {typeof topology.internet_latency_ms === 'number' ? ` (${topology.internet_latency_ms.toFixed(0)}ms)` : ''}
+              </span>
+            </div>
+            {topology.public_ip && (
+              <span className="text-[11px] text-cyber-subtext">
+                WAN IP: <strong className="text-cyber-cyan">{topology.public_ip}</strong>
+              </span>
+            )}
+          </div>
+
           <TopologyFlow
             initialNodes={filteredGraph.nodes as any}
             initialEdges={filteredGraph.edges as any}
-            onRefresh={fetchTopologyAndPresence}
+            onRefresh={() => fetchTopologyAndPresence(false)}
             loading={loading}
             onlineCount={topology.online_device_count}
             staleCount={topology.stale_device_count}
             offlineCount={topology.offline_device_count}
+            connectedToRouterCount={topology.connected_devices_to_router}
             toolbarExtra={toolbarExtra}
             onUpdateDevice={handleUpdateDevice}
+            onNavigateToPing={onNavigateToPing}
+            onNavigateToPortScan={onNavigateToPortScan}
+            onNavigateToTrace={onNavigateToTrace}
           />
         </>
       ) : null}

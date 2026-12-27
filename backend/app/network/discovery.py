@@ -455,52 +455,64 @@ async def discover_devices(
         _active_session = session
 
     start_time = time.perf_counter()
-    active_ip = await asyncio.to_thread(get_active_interface_ip)
-    gateway_ip = await asyncio.to_thread(get_default_gateway)
-    gateway_mac = await asyncio.to_thread(get_gateway_mac, gateway_ip) if gateway_ip else None
-
-    # Restrict ARP lookup strictly to target network
-    initial_arp = await asyncio.to_thread(get_arp_table_with_states, network)
-    # Bounded concurrency: 96 concurrent probes allow a full /24 (254 hosts) with 1s ping + retry
-    # to complete well inside the 20s default scan timeout while avoiding flooding.
-    semaphore = asyncio.Semaphore(96)
-
-    alive_ips: Dict[str, Optional[float]] = {}
-
-    async def sem_probe(host_ip: str):
-        if session.cancel_event.is_set():
-            return host_ip, None
-        async with semaphore:
-            rtt = await async_probe_host(host_ip, session.cancel_event)
-            session.scanned_hosts += 1
-            if rtt is not None:
-                alive_ips[host_ip] = rtt
-            return host_ip, rtt
-
-    probe_tasks = [asyncio.create_task(sem_probe(str(h))) for h in all_hosts]
-    probe_results = []
-
     try:
-        done, pending = await asyncio.wait(probe_tasks, timeout=float(timeout_seconds))
-        if pending:
-            session.status = "timed_out"
-            for t in pending:
-                t.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
-        elif session.cancel_event.is_set():
+        active_ip = await asyncio.to_thread(get_active_interface_ip)
+        gateway_ip = await asyncio.to_thread(get_default_gateway)
+        gateway_mac = await asyncio.to_thread(get_gateway_mac, gateway_ip) if gateway_ip else None
+
+        # Restrict ARP lookup strictly to target network
+        initial_arp = await asyncio.to_thread(get_arp_table_with_states, network)
+        # Bounded concurrency: 96 concurrent probes allow a full /24 (254 hosts) with 1s ping + retry
+        # to complete well inside the 20s default scan timeout while avoiding flooding.
+        semaphore = asyncio.Semaphore(96)
+
+        alive_ips: Dict[str, Optional[float]] = {}
+
+        async def sem_probe(host_ip: str):
+            if session.cancel_event.is_set():
+                return host_ip, None
+            async with semaphore:
+                rtt = await async_probe_host(host_ip, session.cancel_event)
+                session.scanned_hosts += 1
+                if rtt is not None:
+                    alive_ips[host_ip] = rtt
+                return host_ip, rtt
+
+        probe_tasks = [asyncio.create_task(sem_probe(str(h))) for h in all_hosts]
+        probe_results = []
+
+        try:
+            done, pending = await asyncio.wait(probe_tasks, timeout=float(timeout_seconds))
+            if pending:
+                session.status = "timed_out"
+                for t in pending:
+                    t.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+            elif session.cancel_event.is_set():
+                session.status = "stopped"
+            else:
+                session.status = "completed"
+            for t in done:
+                try:
+                    probe_results.append(t.result())
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
             session.status = "stopped"
-        else:
-            session.status = "completed"
-        for t in done:
-            try:
-                probe_results.append(t.result())
-            except Exception:
-                pass
+            for t in probe_tasks:
+                t.cancel()
+            raise
     except asyncio.CancelledError:
-        session.status = "stopped"
-        for t in probe_tasks:
-            t.cancel()
+        if session.status == "scanning":
+            session.status = "stopped"
         raise
+    except Exception:
+        if session.status == "scanning":
+            session.status = "failed"
+        raise
+    finally:
+        if session.status == "scanning":
+            session.status = "failed"
 
     for res in probe_results:
         if isinstance(res, tuple):

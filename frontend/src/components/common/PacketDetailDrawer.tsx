@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { PacketHeaderRecord } from '../../types/network';
-import { X, Layers, Network, Cpu, Terminal, Shield } from 'lucide-react';
+import { X, Layers, Network, Cpu, Terminal, Shield, Copy, CheckCircle2, Download, ArrowUpRight, ArrowDownLeft, ArrowLeftRight } from 'lucide-react';
 
 interface PacketDetailDrawerProps {
   packet: PacketHeaderRecord | null;
@@ -8,9 +8,36 @@ interface PacketDetailDrawerProps {
 }
 
 export const PacketDetailDrawer: React.FC<PacketDetailDrawerProps> = ({ packet, onClose }) => {
+  const [copied, setCopied] = useState(false);
+
   if (!packet) return null;
 
   const flagEntries = Object.entries(packet.tcp_flags_detail || {});
+
+  const handleCopyJson = () => {
+    navigator.clipboard.writeText(JSON.stringify(packet, null, 2));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(packet, null, 2)], { type: 'application/json' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `netscope_packet_${packet.id ?? Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    window.URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+  };
+
+  const DirectionIcon =
+    packet.direction === 'outbound'
+      ? ArrowUpRight
+      : packet.direction === 'inbound'
+      ? ArrowDownLeft
+      : ArrowLeftRight;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs" onClick={onClose}>
@@ -19,12 +46,18 @@ export const PacketDetailDrawer: React.FC<PacketDetailDrawerProps> = ({ packet, 
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="flex items-start justify-between border-b border-cyber-border pb-4">
-          <div>
-            <div className="flex items-center gap-2">
+        <div className="flex items-start justify-between border-b border-cyber-border pb-4 gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="px-2 py-0.5 rounded text-xs font-mono font-bold bg-cyan-950 text-cyan-400 border border-cyan-800/50">
                 {packet.protocol}
               </span>
+              {packet.direction && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-slate-900 text-slate-300 border border-cyber-border">
+                  <DirectionIcon className="w-3 h-3" />
+                  {packet.direction}
+                </span>
+              )}
               <h2 className="text-base font-bold text-cyber-text font-mono">
                 Packet #{packet.id ?? '-'} Inspection
               </h2>
@@ -33,13 +66,31 @@ export const PacketDetailDrawer: React.FC<PacketDetailDrawerProps> = ({ packet, 
               {packet.summary}
             </p>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Close packet drawer"
-            className="p-1.5 rounded-lg bg-cyber-card border border-cyber-border text-cyber-subtext hover:text-cyber-text"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <button
+              onClick={handleCopyJson}
+              title="Copy packet JSON"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-xs text-cyber-subtext hover:text-cyber-text"
+            >
+              {copied ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+            <button
+              onClick={handleExportJson}
+              title="Export packet JSON"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-xs text-cyber-subtext hover:text-cyber-cyan"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">JSON</span>
+            </button>
+            <button
+              onClick={onClose}
+              aria-label="Close packet drawer"
+              className="p-1.5 rounded-lg bg-cyber-card border border-cyber-border text-cyber-subtext hover:text-cyber-text"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Frame Metadata */}
@@ -76,10 +127,16 @@ export const PacketDetailDrawer: React.FC<PacketDetailDrawerProps> = ({ packet, 
             <div>
               <span className="text-cyber-subtext block text-[10px]">Source MAC</span>
               <span className="text-cyber-text">{packet.src_mac || 'N/A (L3 Socket)'}</span>
+              {packet.src_vendor && packet.src_vendor !== 'Unknown' && (
+                <span className="text-[10px] text-cyber-subtext font-sans block">{packet.src_vendor}</span>
+              )}
             </div>
             <div>
               <span className="text-cyber-subtext block text-[10px]">Destination MAC</span>
               <span className="text-cyber-text">{packet.dst_mac || 'N/A (L3 Socket)'}</span>
+              {packet.dst_vendor && packet.dst_vendor !== 'Unknown' && (
+                <span className="text-[10px] text-cyber-subtext font-sans block">{packet.dst_vendor}</span>
+              )}
             </div>
             <div>
               <span className="text-cyber-subtext block text-[10px]">EtherType</span>
@@ -97,10 +154,16 @@ export const PacketDetailDrawer: React.FC<PacketDetailDrawerProps> = ({ packet, 
             <div>
               <span className="text-cyber-subtext block text-[10px]">Source IP</span>
               <span className="text-cyber-text font-bold">{packet.src_ip}</span>
+              {packet.src_hostname && (
+                <span className="text-[10px] text-emerald-400/80 block truncate">{packet.src_hostname}</span>
+              )}
             </div>
             <div>
               <span className="text-cyber-subtext block text-[10px]">Destination IP</span>
               <span className="text-cyber-cyan font-bold">{packet.dst_ip}</span>
+              {packet.dst_hostname && (
+                <span className="text-[10px] text-cyan-400/80 block truncate">{packet.dst_hostname}</span>
+              )}
             </div>
             <div>
               <span className="text-cyber-subtext block text-[10px]">IP Version</span>
@@ -185,6 +248,12 @@ export const PacketDetailDrawer: React.FC<PacketDetailDrawerProps> = ({ packet, 
               <div>
                 <span className="text-cyber-subtext block text-[10px]">DNS Query Name</span>
                 <span className="text-cyber-cyan font-bold">{packet.dns_qname}</span>
+              </div>
+            )}
+            {packet.dns_answers && packet.dns_answers.length > 0 && (
+              <div className="sm:col-span-2">
+                <span className="text-cyber-subtext block text-[10px]">DNS Answers</span>
+                <span className="text-emerald-300 break-all">{packet.dns_answers.join(', ')}</span>
               </div>
             )}
             {packet.http_info && (

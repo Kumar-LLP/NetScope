@@ -23,6 +23,7 @@ interface DeviceDetailDrawerProps {
   onClose: () => void;
   onNavigateToPing?: (ip: string) => void;
   onNavigateToPortScan?: (ip: string) => void;
+  onNavigateToTrace?: (ip: string) => void;
   onDeviceUpdated?: (updated: DiscoveredDevice) => void;
 }
 
@@ -31,6 +32,7 @@ export const DeviceDetailDrawer: React.FC<DeviceDetailDrawerProps> = ({
   onClose,
   onNavigateToPing,
   onNavigateToPortScan,
+  onNavigateToTrace,
   onDeviceUpdated
 }) => {
   const [copied, setCopied] = useState(false);
@@ -219,6 +221,13 @@ export const DeviceDetailDrawer: React.FC<DeviceDetailDrawerProps> = ({
               <span className="text-cyber-cyan font-bold">{device.ip}</span>
             </div>
 
+            {device.ipv6_address && (
+              <div className="flex justify-between py-1 border-b border-cyber-border/50 gap-2">
+                <span className="text-cyber-subtext font-sans">IPv6 Address:</span>
+                <span className="text-cyber-text truncate">{device.ipv6_address}</span>
+              </div>
+            )}
+
             <div className="flex justify-between py-1 border-b border-cyber-border/50">
               <span className="text-cyber-subtext font-sans">Physical Address (MAC):</span>
               <span className="text-cyber-text">{device.mac || 'Local System Adapter'}</span>
@@ -240,6 +249,20 @@ export const DeviceDetailDrawer: React.FC<DeviceDetailDrawerProps> = ({
                 {device.is_gateway ? 'Default Gateway Router' : device.is_local_host ? 'Localhost (This PC)' : 'LAN Host'}
               </span>
             </div>
+
+            {device.last_seen && (
+              <div className="flex justify-between py-1 border-b border-cyber-border/50">
+                <span className="text-cyber-subtext font-sans">Last Seen:</span>
+                <span className="text-cyber-text">{new Date(device.last_seen).toLocaleString()}</span>
+              </div>
+            )}
+
+            {device.evidence_type && (
+              <div className="flex justify-between py-1 border-b border-cyber-border/50">
+                <span className="text-cyber-subtext font-sans">Detection Source:</span>
+                <span className="text-cyber-subtext uppercase">{device.evidence_type}</span>
+              </div>
+            )}
 
             <div className="flex justify-between py-1">
               <span className="text-cyber-subtext font-sans">Discovery Latency:</span>
@@ -268,6 +291,22 @@ export const DeviceDetailDrawer: React.FC<DeviceDetailDrawerProps> = ({
                   <span>Execute ICMP Ping Test</span>
                 </div>
                 <span className="text-cyber-subtext text-[10px] font-mono">4 packets</span>
+              </button>
+            )}
+
+            {onNavigateToTrace && (
+              <button
+                onClick={() => {
+                  onNavigateToTrace(device.ip);
+                  onClose();
+                }}
+                className="w-full flex items-center justify-between p-3 rounded-lg bg-cyber-card border border-cyber-border hover:border-sky-500 text-xs text-cyber-text transition-colors"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Router className="w-4 h-4 text-sky-400" />
+                  <span>Trace Route to Host</span>
+                </div>
+                <span className="text-cyber-subtext text-[10px] font-mono">Traceroute</span>
               </button>
             )}
 

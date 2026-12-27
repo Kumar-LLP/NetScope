@@ -120,21 +120,19 @@ async def reconcile_discovery_result(
                 existing.ip_address = dev.ip
 
             existing.is_gateway = bool(dev.is_gateway or (existing.is_gateway and not is_v6))
-            existing.is_local_host = bool(dev.is_local_host)
-            if mac_clean and not existing.mac_address:
-                existing.mac_address = mac_clean
-            elif mac_clean:
+            existing.is_local_host = bool(dev.is_local_host or (existing.is_local_host and is_v6))
+            if mac_clean:
                 existing.mac_address = mac_clean
             if dev.hostname:
                 existing.hostname = dev.hostname
             if dev.vendor and dev.vendor != "Unknown":
                 existing.vendor = dev.vendor
 
-            existing.last_seen = now
             existing.last_evidence_type = ev_type
             existing.last_evidence_at = now
 
             if incoming_status == "online":
+                existing.last_seen = now
                 existing.status = "online"
                 existing.missed_scans = 0
                 seen_device_ids_online.add(existing.id)

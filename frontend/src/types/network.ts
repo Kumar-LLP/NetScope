@@ -12,12 +12,15 @@ export interface HealthInfo {
 export interface NetworkInterface {
   name: string;
   ip_address: string | null;
+  ipv6_address?: string | null;
   netmask: string | null;
   broadcast: string | null;
   mac_address: string | null;
   is_up: boolean;
   speed_mbps: number | null;
   is_default: boolean;
+  interface_type?: string | null;
+  index?: number | null;
 }
 
 export interface NetworkOverview {
@@ -30,7 +33,9 @@ export interface NetworkOverview {
   gateway_mac: string | null;
   dns_servers: string[];
   internet_connected: boolean;
+  gateway_connected?: boolean;
   current_latency_ms: number | null;
+  tcp_latency_ms?: number | null;
   packet_loss_pct: number;
   download_kbps: number;
   upload_kbps: number;
@@ -48,6 +53,7 @@ export interface NetworkOverview {
 export interface DiscoveredDevice {
   id?: number;
   ip: string;
+  ipv6_address?: string | null;
   mac: string | null;
   vendor: string;
   hostname: string | null;
@@ -102,10 +108,11 @@ export interface DeviceUpdateRequest {
 export interface GatewayBaselineResponse {
   gateway_ip: string | null;
   detected_mac: string | null;
+  confirmed_mac?: string | null;
   baseline_mac: string | null;
   status: 'confirmed' | 'unconfirmed' | 'mismatch' | 'no_gateway';
   confirmed_at: string | null;
-  history_count: number;
+  history_count?: number;
 }
 
 export interface DeviceDiscoverResponse {
@@ -119,6 +126,13 @@ export interface DeviceDiscoverResponse {
   devices: DiscoveredDevice[];
 }
 
+export interface DNSServerProbe {
+  ip: string;
+  status: 'online' | 'degraded' | 'offline' | string;
+  latency_ms: number | null;
+  error?: string | null;
+}
+
 export interface TopologyNodeData {
   label: string;
   subLabel?: string;
@@ -126,12 +140,29 @@ export interface TopologyNodeData {
   ipv6?: string | null;
   mac?: string | null;
   vendor?: string;
+  hostname?: string | null;
   custom_name?: string | null;
+  notes?: string | null;
   is_trusted?: boolean;
   device_id?: number | null;
   category?: string | null;
   status: string;
   nodeType: 'internet' | 'gateway' | 'host' | 'device' | 'dns';
+  health_status?: 'healthy' | 'degraded' | 'offline' | string | null;
+  latency_ms?: number | null;
+  tcp_latency_ms?: number | null;
+  packet_loss_pct?: number | null;
+  public_ip?: string | null;
+  dns_servers?: string[];
+  dns_probes?: DNSServerProbe[];
+  connected_device_count?: number | null;
+  online_device_count?: number | null;
+  stale_device_count?: number | null;
+  offline_device_count?: number | null;
+  missed_scans?: number;
+  evidence_type?: string | null;
+  first_seen?: string | null;
+  last_seen?: string | null;
 }
 
 export interface TopologyNode {
@@ -145,8 +176,11 @@ export interface TopologyEdge {
   id: string;
   source: string;
   target: string;
+  label?: string | null;
   animated: boolean;
   style?: Record<string, any>;
+  labelStyle?: Record<string, any>;
+  labelBgStyle?: Record<string, any>;
 }
 
 export interface TopologyResponse {
@@ -155,6 +189,18 @@ export interface TopologyResponse {
   online_device_count?: number;
   stale_device_count?: number;
   offline_device_count?: number;
+  connected_devices_to_router?: number;
+  gateway_ip?: string | null;
+  gateway_status?: string;
+  gateway_latency_ms?: number | null;
+  dns_servers?: string[];
+  dns_probes?: DNSServerProbe[];
+  internet_connected?: boolean;
+  internet_latency_ms?: number | null;
+  internet_tcp_latency_ms?: number | null;
+  internet_packet_loss_pct?: number;
+  public_ip?: string | null;
+  updated_at?: string | null;
 }
 
 export interface PingResponse {
@@ -165,15 +211,18 @@ export interface PingResponse {
   min_rtt_ms: number | null;
   avg_rtt_ms: number | null;
   max_rtt_ms: number | null;
-  history: number[];
+  history?: number[];
   raw_output: string | null;
 }
 
 export interface DNSResponse {
   domain: string;
+  record_type?: string;
   resolved_by: string;
   records: Record<string, string[]>;
   query_time_ms: number;
+  status?: string;
+  statuses_by_type?: Record<string, string>;
 }
 
 export interface TracerouteHop {
@@ -256,6 +305,7 @@ export interface TelemetryPayload {
   packet_loss_pct: number;
   interface: string;
   is_connected: boolean;
+  gateway_connected?: boolean | null;
   jitter_ms?: number | null;
   outage_active?: boolean;
   total_outages?: number;
@@ -439,6 +489,12 @@ export interface PacketHeaderRecord {
   tls_sni?: string | null;
   http_info?: string | null;
   dns_qname?: string | null;
+  dns_answers?: string[];
+  direction?: 'outbound' | 'inbound' | 'local' | 'external' | string | null;
+  src_hostname?: string | null;
+  dst_hostname?: string | null;
+  src_vendor?: string | null;
+  dst_vendor?: string | null;
   payload_ascii?: string | null;
   payload_hex?: string | null;
   summary: string;

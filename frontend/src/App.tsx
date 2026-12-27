@@ -40,9 +40,14 @@ export function App() {
     setActiveTab('ports');
   }, []);
 
+  const handleNavigateToTrace = useCallback((ip: string) => {
+    setDiagnosticTarget(ip);
+    setActiveTab('tracer');
+  }, []);
+
   const handleNavigateTabWithParam = useCallback((tab: string, param?: string) => {
     if (param) {
-      if (tab === 'diagnostics') setDiagnosticTarget(param);
+      if (tab === 'diagnostics' || tab === 'tracer') setDiagnosticTarget(param);
       if (tab === 'ports') setPortTarget(param);
     }
     setActiveTab(tab);
@@ -65,7 +70,13 @@ export function App() {
                 onNavigateToPortScan={handleNavigateToPortScan}
               />
             )}
-            {activeTab === 'topology' && <TopologyPage />}
+            {activeTab === 'topology' && (
+              <TopologyPage
+                onNavigateToPing={handleNavigateToPing}
+                onNavigateToPortScan={handleNavigateToPortScan}
+                onNavigateToTrace={handleNavigateToTrace}
+              />
+            )}
             {activeTab === 'tracer' && (
               <PacketTracerPage
                 initialTarget={diagnosticTarget}

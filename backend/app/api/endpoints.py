@@ -126,7 +126,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
     except Exception:
         db_ok = False
 
-    cap_ok, cap_backend, cap_reason = packet_analyzer.detect_capture_capabilities()
+    cap_ok, cap_backend, cap_reason = await asyncio.to_thread(packet_analyzer.detect_capture_capabilities)
 
     return HealthResponse(
         status="healthy" if db_ok else "degraded",
@@ -414,16 +414,19 @@ async def update_device_details(
     updated_schema = DeviceSchema(
         id=dev.id,
         ip=dev.ip_address,
+        ipv6_address=dev.ipv6_address,
         mac=dev.mac_address,
         vendor=dev.vendor or "Unknown",
         hostname=dev.hostname,
         custom_name=dev.custom_name,
         notes=dev.notes,
         category=dev.category or "workstation",
-        is_trusted=dev.is_trusted,
-        is_gateway=dev.is_gateway,
-        is_local_host=dev.is_local_host,
-        status=dev.status,
+        is_trusted=bool(dev.is_trusted),
+        is_gateway=bool(dev.is_gateway),
+        is_local_host=bool(dev.is_local_host),
+        status=dev.status or "offline",
+        missed_scans=int(dev.missed_scans or 0),
+        evidence_type=dev.last_evidence_type,
         first_seen=dev.first_seen,
         last_seen=dev.last_seen
     )
@@ -488,16 +491,19 @@ async def list_devices(
         DeviceSchema(
             id=d.id,
             ip=d.ip_address,
+            ipv6_address=d.ipv6_address,
             mac=d.mac_address,
             vendor=d.vendor or "Unknown",
             hostname=d.hostname,
             custom_name=d.custom_name,
             notes=d.notes,
             category=d.category or "workstation",
-            is_trusted=d.is_trusted,
-            is_gateway=d.is_gateway,
-            is_local_host=d.is_local_host,
-            status=d.status,
+            is_trusted=bool(d.is_trusted),
+            is_gateway=bool(d.is_gateway),
+            is_local_host=bool(d.is_local_host),
+            status=d.status or "offline",
+            missed_scans=int(d.missed_scans or 0),
+            evidence_type=d.last_evidence_type,
             first_seen=d.first_seen,
             last_seen=d.last_seen
         )
@@ -509,6 +515,7 @@ async def list_devices_paginated(
     search: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     vendor: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
     sort_by: Optional[str] = Query("ip_address"),
@@ -537,6 +544,9 @@ async def list_devices_paginated(
     if vendor:
         base_query = base_query.where(NetworkDeviceModel.vendor.ilike(f"%{vendor.strip()}%"))
         count_query = count_query.where(NetworkDeviceModel.vendor.ilike(f"%{vendor.strip()}%"))
+    if category:
+        base_query = base_query.where(NetworkDeviceModel.category.ilike(f"%{category.strip()}%"))
+        count_query = count_query.where(NetworkDeviceModel.category.ilike(f"%{category.strip()}%"))
 
     # Execute total count
     total_count_res = await db.execute(count_query)
@@ -563,16 +573,19 @@ async def list_devices_paginated(
         DeviceSchema(
             id=d.id,
             ip=d.ip_address,
+            ipv6_address=d.ipv6_address,
             mac=d.mac_address,
             vendor=d.vendor or "Unknown",
             hostname=d.hostname,
             custom_name=d.custom_name,
             notes=d.notes,
             category=d.category or "workstation",
-            is_trusted=d.is_trusted,
-            is_gateway=d.is_gateway,
-            is_local_host=d.is_local_host,
-            status=d.status,
+            is_trusted=bool(d.is_trusted),
+            is_gateway=bool(d.is_gateway),
+            is_local_host=bool(d.is_local_host),
+            status=d.status or "offline",
+            missed_scans=int(d.missed_scans or 0),
+            evidence_type=d.last_evidence_type,
             first_seen=d.first_seen,
             last_seen=d.last_seen
         )
@@ -599,18 +612,32 @@ async def get_network_topology(db: AsyncSession = Depends(get_db)):
             DeviceSchema(
                 id=d.id,
                 ip=d.ip_address,
+                ipv6_address=d.ipv6_address,
                 mac=d.mac_address,
                 vendor=d.vendor or "Unknown",
                 hostname=d.hostname,
                 custom_name=d.custom_name,
-                is_gateway=d.is_gateway,
-                is_local_host=d.is_local_host,
-                status=d.status
+                notes=d.notes,
+                category=d.category or "workstation",
+                is_trusted=bool(d.is_trusted),
+                is_gateway=bool(d.is_gateway),
+                is_local_host=bool(d.is_local_host),
+                status=d.status or "offline",
+                missed_scans=int(d.missed_scans or 0),
+                evidence_type=d.last_evidence_type,
+                first_seen=d.first_seen,
+                last_seen=d.last_seen
             )
             for d in db_devs
         ]
 
-    return await asyncio.to_thread(generate_topology, devices)
+    topo = await asyncio.to_thread(generate_topology, devices)
+    if topo.nodes and not topo.public_ip:
+        topo.public_ip = await get_public_ip()
+        for node in topo.nodes:
+            if node.data.nodeType == "internet":
+                node.data.public_ip = topo.public_ip
+    return topo
 
 @router.post("/diagnostics/ping", response_model=PingResponse)
 async def ping_endpoint(payload: PingRequest, db: AsyncSession = Depends(get_db)):
@@ -819,8 +846,10 @@ async def port_scan_endpoint(payload: PortScanRequest, db: AsyncSession = Depend
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except RuntimeError as e:
+        await db.rollback()
         raise HTTPException(status_code=429, detail=str(e))
     except Exception as e:
+        await db.rollback()
         raise HTTPException(status_code=500, detail=f"Port scan error: {str(e)}")
 
 # =========================================================================
@@ -1432,12 +1461,19 @@ async def _sync_packet_session_to_db(status: PacketCaptureStatusResponse, db: As
 @router.get("/packets/interfaces")
 async def list_capture_interfaces():
     """Returns host network interfaces annotated with real packet capture driver capability."""
-    supported, reason = packet_analyzer.is_supported()
+    supported, reason = await asyncio.to_thread(packet_analyzer.is_supported)
+    interfaces = await asyncio.to_thread(packet_analyzer.get_supported_interfaces)
     return {
         "supported": supported,
         "reason": reason,
-        "interfaces": packet_analyzer.get_supported_interfaces(),
+        "interfaces": interfaces,
     }
+
+
+@router.post("/packets/clear", response_model=PacketCaptureStatusResponse)
+async def clear_packet_capture_buffer():
+    """Clears in-memory packet ring buffer, conversations, and counters cleanly."""
+    return await asyncio.to_thread(packet_analyzer.clear_capture)
 
 
 @router.post("/packets/start", response_model=PacketCaptureStatusResponse)
@@ -1517,9 +1553,10 @@ async def get_packet_capture_status(
     db: AsyncSession = Depends(get_db)
 ):
     """Returns live packet capture status, protocol distribution, top conversations, and optional windowed headers."""
-    status = packet_analyzer.get_status(
-        window_seconds=window_seconds,
-        include_interfaces=include_interfaces,
+    status = await asyncio.to_thread(
+        packet_analyzer.get_status,
+        window_seconds,
+        include_interfaces,
     )
     if packet_analyzer.needs_db_sync():
         try:

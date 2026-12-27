@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.1.0] - 2026-12-27
+
+### 🐛 Fixed
+- **SQLite Concurrency & Session Hygiene**: Enabled `PRAGMA busy_timeout=5000` in `database.py` to prevent write-lock errors under concurrent background monitoring; removed redundant session close and ensured DB rollback on port scan failures.
+- **Socket & Discovery Lock Leak Fixes**: Closed UDP/TCP probe sockets reliably via context managers in `interfaces.py` and `gateway.py`; wrapped port-scan banner grabbing in `try/finally`; guarded `discover_devices()` in `try/finally` so `_active_session.status` can never stay stuck at `scanning`.
+- **Presence & Device Schema Consistency**: Preserved `is_local_host` on IPv6 neighbor merges, updated `last_seen` only on fresh online evidence, added `category` filtering to `/api/devices/paginated`, and exposed `missed_scans`, `evidence_type`, and `ipv6_address` consistently across API responses.
+- **Async Event Loop & WebSocket Fixes**: Offloaded blocking packet capability/status calls to worker threads in `endpoints.py`, populated `gateway_connected` in `/ws/network` telemetry, tracked background DB metric tasks safely, and removed the duplicate WebSocket connection in `TrafficAnalyticsPage.tsx`.
+- **Windows Startup Script**: Updated `scripts/start-netscope.ps1` to auto-install missing frontend dependencies and terminate full child process trees via `taskkill /T /F /PID`.
+
+### 🚀 Enhanced
+- **Packet Tracker End-to-End**:
+  - Added passive DNS response answer extraction (`dns_answers`) with bounded IP-to-hostname cache, offline IEEE OUI vendor enrichment (`src_vendor`/`dst_vendor`), and packet direction classification (`outbound`/`inbound`/`local`/`external`).
+  - Added `POST /api/packets/clear` endpoint and frontend Clear, Pause/Resume live view, Direction filter, DNS query filter, and filtered CSV/JSON export controls.
+  - Upgraded `PacketDetailDrawer.tsx` with direction badge, hostnames, vendors, DNS answers, and Copy/Export JSON actions.
+- **Real-Time Network Topology (`Router <-> DNS <-> Internet`)**:
+  - Upgraded `topology.py` to render the explicit hierarchical upstream path: `[Connected Devices] <-> [Local Router / Gateway] <-> [DNS Server(s)] <-> [Internet / WAN]`.
+  - Added active DNS server probing (`probe_dns_server`) with per-server status/latency and WAN ICMP/TCP latency + packet loss indicators.
+  - Upgraded `TopologyFlow.tsx` and `CustomNodes.tsx` with healthy/degraded/offline visual states, live `"X Connected to Router"` badge, upstream health summary bar, Reset Layout button, full `DeviceDetailDrawer.tsx` integration on device click, and dedicated Infrastructure Diagnostics panel on Router/DNS/Internet click.
+- **Frontend API & Type Alignment**: Added shared `parseErrorMessage` helper in `api.ts` and synchronized TypeScript interfaces in `network.ts`.
+
+---
+
 ## [2.0.0] - 2026-11-22
 
 ### 🚀 Added

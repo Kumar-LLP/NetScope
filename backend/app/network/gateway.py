@@ -5,7 +5,7 @@ import socket
 import time
 import httpx
 import dns.resolver
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Dict
 
 _cached_public_ip: Optional[str] = None
 _cached_public_ip_time: float = 0
@@ -188,14 +188,38 @@ def measure_tcp_connect_latency(
     """
     try:
         start = time.perf_counter()
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(timeout_sec)
-        s.connect((target, port))
-        s.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout_sec)
+            s.connect((target, port))
         duration_ms = (time.perf_counter() - start) * 1000
         return round(duration_ms, 2)
     except Exception:
         return None
+
+
+def probe_dns_server(server_ip: str, test_domain: str = "one.one.one.one", timeout_sec: float = 0.8) -> Dict[str, object]:
+    """
+    Probes a specific DNS server with a lightweight A-record query to measure
+    real reachability and query latency in milliseconds.
+    Returns dict: {"ip": str, "status": "online"|"degraded"|"offline", "latency_ms": float|None, "error": str|None}.
+    """
+    try:
+        resolver = dns.resolver.Resolver(configure=False)
+        resolver.nameservers = [server_ip]
+        resolver.timeout = timeout_sec
+        resolver.lifetime = timeout_sec
+        start = time.perf_counter()
+        resolver.resolve(test_domain, "A", lifetime=timeout_sec)
+        rtt_ms = round((time.perf_counter() - start) * 1000, 2)
+        status = "degraded" if rtt_ms > 150.0 else "online"
+        return {"ip": server_ip, "status": status, "latency_ms": rtt_ms, "error": None}
+    except Exception as exc:
+        # Fallback TCP/53 handshake check in case outbound UDP/53 is restricted or domain failed
+        tcp_rtt = measure_tcp_connect_latency(server_ip, 53, min(timeout_sec, 0.5))
+        if tcp_rtt is not None:
+            status = "degraded" if tcp_rtt > 150.0 else "online"
+            return {"ip": server_ip, "status": status, "latency_ms": tcp_rtt, "error": None}
+        return {"ip": server_ip, "status": "offline", "latency_ms": None, "error": str(exc)[:120]}
 
 def check_gateway_connectivity(gateway_ip: Optional[str]) -> Tuple[bool, Optional[float], float]:
     """

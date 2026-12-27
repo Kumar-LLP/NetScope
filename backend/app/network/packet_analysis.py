@@ -1,4 +1,5 @@
 import asyncio
+import ipaddress
 import logging
 import os
 import re
@@ -13,7 +14,8 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
-from app.network.interfaces import get_network_interfaces
+from app.network.interfaces import get_active_interface_ip, get_network_interfaces
+from app.network.vendor import lookup_vendor
 from app.schemas.network import (
     ConversationSummary,
     PacketCaptureStatusResponse,
@@ -248,6 +250,12 @@ class PacketAnalyzer:
         self._db_synced_final: bool = True
         self._packet_seq: int = 0
 
+        # Bounded passive enrichment caches (zero blocking network calls on hot path)
+        self._vendor_cache: Dict[str, str] = {}
+        self._dns_ip_host_cache: Dict[str, str] = {}
+        self._cached_local_ip: Optional[str] = None
+        self._cached_local_ip_ts: float = 0.0
+
         # Rate-limited WebSocket streaming infrastructure
         self._ws_queues: Dict[Any, asyncio.Queue] = {}
         self._ws_tasks: Dict[Any, asyncio.Task] = {}
@@ -468,8 +476,100 @@ class PacketAnalyzer:
             "URG": "U" in f,
         }
 
+    def _lookup_vendor_cached(self, mac: Optional[str]) -> Optional[str]:
+        if not mac:
+            return None
+        key = mac.upper()
+        if key in self._vendor_cache:
+            return self._vendor_cache[key]
+        vendor = lookup_vendor(key)
+        if len(self._vendor_cache) >= 512:
+            self._vendor_cache.clear()
+        self._vendor_cache[key] = vendor
+        return vendor
+
+    def _get_local_ip_cached(self) -> Optional[str]:
+        now = time.monotonic()
+        if self._cached_local_ip is not None and (now - self._cached_local_ip_ts) < 15.0:
+            return self._cached_local_ip
+        try:
+            self._cached_local_ip = get_active_interface_ip()
+        except Exception:
+            self._cached_local_ip = None
+        self._cached_local_ip_ts = now
+        return self._cached_local_ip
+
     @staticmethod
-    def _safe_packet_length(pkt: Any) -> int:
+    def _classify_direction(src_ip: str, dst_ip: str, local_ip: Optional[str]) -> str:
+        """Determines packet direction relative to local host & private LAN subnets."""
+        try:
+            s_obj = ipaddress.ip_address(src_ip)
+            d_obj = ipaddress.ip_address(dst_ip)
+            s_local = s_obj.is_private or s_obj.is_loopback or s_obj.is_link_local
+            d_local = d_obj.is_private or d_obj.is_loopback or d_obj.is_link_local
+            if s_local and d_local:
+                return "local"
+            if s_local and not d_local:
+                return "outbound"
+            if not s_local and d_local:
+                return "inbound"
+        except ValueError:
+            pass
+        if local_ip and local_ip not in ("0.0.0.0", "127.0.0.1"):
+            if src_ip == local_ip and dst_ip != local_ip:
+                return "outbound"
+            if dst_ip == local_ip and src_ip != local_ip:
+                return "inbound"
+        return "external"
+
+    def _extract_dns_metadata(self, dns_l: Any) -> Tuple[Optional[bool], Optional[str], List[str]]:
+        """Safely extracts QR flag, sanitized QNAME, and answer strings from a Scapy DNS layer."""
+        dns_is_response: Optional[bool] = None
+        dns_qname: Optional[str] = None
+        dns_answers: List[str] = []
+        try:
+            dns_is_response = bool(getattr(dns_l, "qr", 0))
+            qd_list = dns_l.fields.get("qd")
+            qd_item = qd_list[0] if isinstance(qd_list, list) and qd_list else qd_list
+            if qd_item is not None:
+                dns_qname = _sanitize_qname(getattr(qd_item, "qname", None))
+            if dns_is_response:
+                an_count = int(getattr(dns_l, "ancount", 0) or 0)
+                an_raw = getattr(dns_l, "an", None)
+                items: List[Any] = []
+                if isinstance(an_raw, list):
+                    items = an_raw[:8]
+                elif an_raw is not None:
+                    curr = an_raw
+                    for _ in range(min(an_count or 8, 8)):
+                        if curr is None:
+                            break
+                        items.append(curr)
+                        curr = getattr(curr, "payload", None)
+                        if curr is not None and type(curr).__name__ in ("NoPayload", "Raw", "Padding"):
+                            break
+                for rr in items:
+                    rdata = getattr(rr, "rdata", None)
+                    if rdata is None:
+                        continue
+                    r_text = rdata.decode("utf-8", errors="ignore") if isinstance(rdata, bytes) else str(rdata)
+                    r_text = r_text.strip().rstrip(".")
+                    if not r_text:
+                        continue
+                    dns_answers.append(r_text[:80])
+                    if dns_qname:
+                        try:
+                            ipaddress.ip_address(r_text)
+                            if len(self._dns_ip_host_cache) >= 512:
+                                self._dns_ip_host_cache.clear()
+                            self._dns_ip_host_cache[r_text] = dns_qname
+                        except ValueError:
+                            pass
+        except Exception:
+            pass
+        return dns_is_response, dns_qname, dns_answers
+
+    def _safe_packet_length(self, pkt: Any) -> int:
         """Computes packet length safely even if Scapy lazy MAC resolution lacks Npcap interfaces."""
         try:
             return len(pkt)
@@ -592,6 +692,7 @@ class PacketAnalyzer:
         icmp_type: Optional[int] = None
         dns_is_response: Optional[bool] = None
         dns_qname: Optional[str] = None
+        dns_answers: List[str] = []
         tls_sni: Optional[str] = None
         http_info: Optional[str] = None
 
@@ -618,11 +719,7 @@ class PacketAnalyzer:
                 app_proto = "DNS"
                 if pkt.haslayer(scapy.DNS):
                     dns_l = pkt.getlayer(scapy.DNS)
-                    dns_is_response = bool(getattr(dns_l, "qr", 0))
-                    qd_list = dns_l.fields.get("qd")
-                    qd_item = qd_list[0] if isinstance(qd_list, list) and qd_list else qd_list
-                    if qd_item is not None:
-                        dns_qname = _sanitize_qname(getattr(qd_item, "qname", None))
+                    dns_is_response, dns_qname, dns_answers = self._extract_dns_metadata(dns_l)
                     try:
                         raw_payload = bytes(dns_l)
                     except Exception:
@@ -664,6 +761,7 @@ class PacketAnalyzer:
                 "icmp_type": None,
                 "dns_is_response": dns_is_response,
                 "dns_qname": dns_qname,
+                "dns_answers": dns_answers,
                 "tls_sni": tls_sni,
                 "http_info": http_info,
                 "payload_size": p_size,
@@ -683,18 +781,15 @@ class PacketAnalyzer:
                 app_proto = "DNS"
                 if pkt.haslayer(scapy.DNS):
                     dns_l = pkt.getlayer(scapy.DNS)
-                    dns_is_response = bool(getattr(dns_l, "qr", 0))
-                    qd_list = dns_l.fields.get("qd")
-                    qd_item = qd_list[0] if isinstance(qd_list, list) and qd_list else qd_list
-                    if qd_item is not None:
-                        dns_qname = _sanitize_qname(getattr(qd_item, "qname", None))
+                    dns_is_response, dns_qname, dns_answers = self._extract_dns_metadata(dns_l)
                     try:
                         raw_payload = bytes(dns_l)
                     except Exception:
                         raw_payload = b""
                 q_tag = f" {'resp' if dns_is_response else 'query'}" if dns_is_response is not None else ""
                 qname_tag = f" {dns_qname}" if dns_qname else ""
-                summary = f"DNS{q_tag}{qname_tag} ({src_ip}:{src_port} -> {dst_ip}:{dst_port})"
+                ans_tag = f" -> {', '.join(dns_answers[:2])}" if dns_answers else ""
+                summary = f"DNS{q_tag}{qname_tag}{ans_tag} ({src_ip}:{src_port} -> {dst_ip}:{dst_port})"
             else:
                 if not raw_payload and getattr(udp_l, "payload", None) is not None:
                     try:
@@ -727,6 +822,7 @@ class PacketAnalyzer:
                 "icmp_type": None,
                 "dns_is_response": dns_is_response,
                 "dns_qname": dns_qname,
+                "dns_answers": dns_answers,
                 "tls_sni": None,
                 "http_info": None,
                 "payload_size": p_size,
@@ -958,6 +1054,10 @@ class PacketAnalyzer:
 
         header_rec: Optional[PacketHeaderRecord] = None
         should_continue = True
+        local_ip = self._get_local_ip_cached()
+        direction = self._classify_direction(dissected["src_ip"], dissected["dst_ip"], local_ip)
+        src_vendor = self._lookup_vendor_cached(dissected["src_mac"])
+        dst_vendor = self._lookup_vendor_cached(dissected["dst_mac"])
 
         with self._lock:
             if not bypass_stop and self.max_packets is not None and self.stats.total_packets >= self.max_packets:
@@ -1049,6 +1149,12 @@ class PacketAnalyzer:
                 tls_sni=dissected["tls_sni"],
                 http_info=dissected["http_info"],
                 dns_qname=dissected["dns_qname"],
+                dns_answers=dissected.get("dns_answers") or [],
+                direction=direction,
+                src_hostname=self._dns_ip_host_cache.get(dissected["src_ip"]),
+                dst_hostname=self._dns_ip_host_cache.get(dissected["dst_ip"]),
+                src_vendor=src_vendor,
+                dst_vendor=dst_vendor,
                 payload_ascii=dissected["payload_ascii"],
                 payload_hex=dissected["payload_hex"],
                 summary=dissected["summary"],
@@ -1409,6 +1515,26 @@ class PacketAnalyzer:
             self.process_packet(pkt, bypass_stop=True, preserve_pkt_time=True)
 
         return self.get_status(include_interfaces=False)
+
+    def clear_capture(self) -> PacketCaptureStatusResponse:
+        """Clears bounded packet buffers, conversation aggregates, and counters."""
+        cap_tuple = self.detect_capture_capabilities()
+        with self._lock:
+            self._recent_packets.clear()
+            self._raw_packets.clear()
+            self._conversations.clear()
+            self._packet_seq = 0
+            self.stats = PacketStats()
+            self.last_error = None
+            if self.is_capturing:
+                self.start_time = time.perf_counter()
+            else:
+                self.start_time = None
+                self.session_status = "idle"
+                self.session_id = None
+                if self.capture_backend == "pcap_file":
+                    self.capture_backend = "none"
+            return self._build_status_locked(cap_tuple)
 
     def mark_db_synced(self) -> None:
         with self._lock:

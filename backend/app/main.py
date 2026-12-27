@@ -36,16 +36,19 @@ async def lifespan(app: FastAPI):
                 DeviceSchema(
                     id=d.id,
                     ip=d.ip_address,
+                    ipv6_address=d.ipv6_address,
                     mac=d.mac_address,
                     vendor=d.vendor or "Unknown",
                     hostname=d.hostname,
                     custom_name=d.custom_name,
                     notes=d.notes,
                     category=d.category or "workstation",
-                    is_trusted=d.is_trusted,
-                    is_gateway=d.is_gateway,
-                    is_local_host=d.is_local_host,
-                    status=d.status,
+                    is_trusted=bool(d.is_trusted),
+                    is_gateway=bool(d.is_gateway),
+                    is_local_host=bool(d.is_local_host),
+                    status=d.status or "offline",
+                    missed_scans=int(d.missed_scans or 0),
+                    evidence_type=d.last_evidence_type,
                     first_seen=d.first_seen,
                     last_seen=d.last_seen
                 )

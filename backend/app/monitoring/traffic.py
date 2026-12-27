@@ -10,6 +10,8 @@ from app.schemas.network import TelemetryMessage, TelemetryBandwidth
 from app.network.interfaces import get_network_interfaces
 from app.network.gateway import (
     check_internet_connectivity,
+    check_gateway_connectivity,
+    get_default_gateway,
     measure_tcp_connect_latency,
 )
 from app.core.config import settings
@@ -73,11 +75,17 @@ class TrafficMonitor:
         except Exception:
             pass
 
-        self._last_aggregate_counters = psutil.net_io_counters()
+        try:
+            self._last_aggregate_counters = psutil.net_io_counters()
+        except Exception:
+            self._last_aggregate_counters = None
         self._last_time = time.perf_counter()
         self.history: List[Dict[str, Any]] = []
         self.latest_telemetry: Optional[TelemetryMessage] = None
         self._db_persist_counter: int = 0
+        self._bg_tasks: Set[asyncio.Task] = set()
+        self._gw_check_counter: int = 0
+        self._last_gateway_connected: Optional[bool] = None
 
         # Jitter, outage, and peak telemetry tracking
         self._recent_rtts: List[float] = []
@@ -249,6 +257,18 @@ class TrafficMonitor:
                 is_net_online, icmp_latency, packet_loss = await asyncio.to_thread(check_internet_connectivity)
                 tcp_latency = await asyncio.to_thread(measure_tcp_connect_latency, "1.1.1.1", 53, 0.3)
 
+                # Check local gateway reachability every 3 ticks (~4.5s) to keep overhead low
+                if self._last_gateway_connected is None or self._gw_check_counter >= 3:
+                    self._gw_check_counter = 0
+                    gw_ip = await asyncio.to_thread(get_default_gateway)
+                    if gw_ip:
+                        gw_ok, _, _ = await asyncio.to_thread(check_gateway_connectivity, gw_ip)
+                        self._last_gateway_connected = gw_ok
+                    else:
+                        self._last_gateway_connected = False
+                else:
+                    self._gw_check_counter += 1
+
                 # Outage state tracking
                 if not is_net_online:
                     if not self.is_in_outage:
@@ -297,6 +317,7 @@ class TrafficMonitor:
                     packet_loss_pct=packet_loss,
                     interface=active_iface_name,
                     is_connected=is_net_online,
+                    gateway_connected=self._last_gateway_connected,
                     tcp_latency_ms=tcp_latency,
                     jitter_ms=self._current_jitter_ms if self._current_jitter_ms > 0 else None,
                     outage_active=self.is_in_outage,
@@ -319,7 +340,7 @@ class TrafficMonitor:
                 self._db_persist_counter += 1
                 if self._db_persist_counter >= 10:
                     self._db_persist_counter = 0
-                    asyncio.create_task(
+                    persist_task = asyncio.create_task(
                         self.persist_metric_to_db(
                             active_iface_name,
                             download_rate,
@@ -330,6 +351,8 @@ class TrafficMonitor:
                             curr_recv
                         )
                     )
+                    self._bg_tasks.add(persist_task)
+                    persist_task.add_done_callback(self._bg_tasks.discard)
 
                 if self.client_queues:
                     await self.broadcast(msg)

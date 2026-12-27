@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { useTelemetry } from '../hooks/useTelemetry';
+import { useSharedTelemetry } from '../hooks/TelemetryContext';
 import { api } from '../services/api';
 import {
   NetworkInterface,
@@ -27,6 +27,8 @@ import {
   Percent,
   Play,
   Square,
+  Pause,
+  Trash2,
   ShieldAlert,
   History,
   CheckCircle2,
@@ -44,7 +46,7 @@ import {
 } from 'recharts';
 
 export const TrafficAnalyticsPage: React.FC = () => {
-  const { history, telemetry } = useTelemetry();
+  const { history, telemetry } = useSharedTelemetry();
   const [interfaces, setInterfaces] = useState<NetworkInterface[]>([]);
   const [selectedInterface, setSelectedInterface] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
@@ -60,12 +62,21 @@ export const TrafficAnalyticsPage: React.FC = () => {
   // Packet Inspector state (live WebSocket feed + client filters + drawer)
   const [streamPackets, setStreamPackets] = useState<PacketHeaderRecord[]>([]);
   const [selectedPacket, setSelectedPacket] = useState<PacketHeaderRecord | null>(null);
+  const [streamPaused, setStreamPaused] = useState<boolean>(false);
+  const streamPausedRef = useRef<boolean>(false);
   const [rowProtoFilter, setRowProtoFilter] = useState<string>('ALL');
+  const [rowDirectionFilter, setRowDirectionFilter] = useState<string>('ALL');
   const [rowIpFilter, setRowIpFilter] = useState<string>('');
   const [rowPortFilter, setRowPortFilter] = useState<string>('');
+  const [rowDnsFilter, setRowDnsFilter] = useState<string>('');
   const [rowKeywordFilter, setRowKeywordFilter] = useState<string>('');
+  const [packetNotice, setPacketNotice] = useState<string | null>(null);
   const pcapInputRef = useRef<HTMLInputElement | null>(null);
   const packetWsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    streamPausedRef.current = streamPaused;
+  }, [streamPaused]);
 
   const downloadBlob = (blob: Blob, filename: string) => {
     const url = window.URL.createObjectURL(blob);
@@ -108,10 +119,12 @@ export const TrafficAnalyticsPage: React.FC = () => {
       const effectiveWindow = customWindow !== undefined ? customWindow : windowSeconds;
       const status = await api.getPacketCaptureStatus(effectiveWindow);
       setPacketStatus(status);
-      if (status.recent_packets && status.recent_packets.length > 0) {
-        setStreamPackets(status.recent_packets);
-      } else if (status.total_captured === 0) {
-        setStreamPackets([]);
+      if (!streamPausedRef.current) {
+        if (status.recent_packets && status.recent_packets.length > 0) {
+          setStreamPackets(status.recent_packets);
+        } else if (status.total_captured === 0) {
+          setStreamPackets([]);
+        }
       }
       await fetchSessions();
     } catch (e) {
@@ -146,12 +159,13 @@ export const TrafficAnalyticsPage: React.FC = () => {
     packetWsRef.current = ws;
 
     ws.onmessage = (event) => {
+      if (streamPausedRef.current) return;
       try {
         const payload = JSON.parse(event.data);
         if (payload.type === 'packet_snapshot' && Array.isArray(payload.packets)) {
-          setStreamPackets(payload.packets);
+          setStreamPackets(payload.packets.slice(0, 250));
         } else if (payload.type === 'packet_frame' && payload.packet) {
-          setStreamPackets((prev) => [payload.packet, ...prev].slice(0, 200));
+          setStreamPackets((prev) => [payload.packet, ...prev].slice(0, 250));
         }
       } catch {
         // ignore parse errors
@@ -230,10 +244,49 @@ export const TrafficAnalyticsPage: React.FC = () => {
     }
   };
 
+  const handleClearPackets = async () => {
+    try {
+      setCaptureLoading(true);
+      const status = await api.clearPacketBuffer();
+      setPacketStatus(status);
+      setStreamPackets([]);
+      setSelectedPacket(null);
+      setPacketNotice('Packet capture buffer cleared.');
+      setTimeout(() => setPacketNotice(null), 2500);
+    } catch (err: any) {
+      setPacketNotice(`Clear failed: ${err.message || err}`);
+    } finally {
+      setCaptureLoading(false);
+    }
+  };
+
+  const handleExportFilteredPackets = (format: 'json' | 'csv') => {
+    if (inspectorPackets.length === 0) return;
+    if (format === 'json') {
+      const blob = new Blob([JSON.stringify(inspectorPackets, null, 2)], { type: 'application/json' });
+      downloadBlob(blob, `netscope_packets_${Date.now()}.json`);
+      return;
+    }
+    const headers = ['id', 'timestamp', 'direction', 'protocol', 'src_ip', 'src_port', 'dst_ip', 'dst_port', 'tcp_flags', 'length', 'dns_qname', 'tls_sni', 'summary'];
+    const esc = (v: unknown) => {
+      const s = v === null || v === undefined ? '' : String(v);
+      const safe = /^[=+\-@\t\r\n]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const rows = [headers.join(',')];
+    for (const p of inspectorPackets) {
+      rows.push(headers.map((h) => esc((p as Record<string, any>)[h])).join(','));
+    }
+    downloadBlob(new Blob([rows.join('\n')], { type: 'text/csv' }), `netscope_packets_${Date.now()}.csv`);
+  };
+
   const inspectorPackets = useMemo(() => {
     const sourceList = streamPackets.length > 0 ? streamPackets : (packetStatus?.recent_packets || []);
     return sourceList.filter((pkt) => {
       if (rowProtoFilter !== 'ALL' && !pkt.protocol.toUpperCase().includes(rowProtoFilter.toUpperCase())) {
+        return false;
+      }
+      if (rowDirectionFilter !== 'ALL' && (pkt.direction || '').toLowerCase() !== rowDirectionFilter) {
         return false;
       }
       if (rowIpFilter.trim()) {
@@ -248,6 +301,13 @@ export const TrafficAnalyticsPage: React.FC = () => {
           return false;
         }
       }
+      if (rowDnsFilter.trim()) {
+        const dq = rowDnsFilter.trim().toLowerCase();
+        const dnsHay = [pkt.dns_qname || '', ...(pkt.dns_answers || [])].join(' ').toLowerCase();
+        if (!dnsHay.includes(dq)) {
+          return false;
+        }
+      }
       if (rowKeywordFilter.trim()) {
         const kw = rowKeywordFilter.trim().toLowerCase();
         const hay = [
@@ -255,7 +315,11 @@ export const TrafficAnalyticsPage: React.FC = () => {
           pkt.payload_ascii || '',
           pkt.tls_sni || '',
           pkt.http_info || '',
-          pkt.dns_qname || ''
+          pkt.dns_qname || '',
+          pkt.src_hostname || '',
+          pkt.dst_hostname || '',
+          pkt.src_vendor || '',
+          pkt.dst_vendor || ''
         ].join(' ').toLowerCase();
         if (!hay.includes(kw)) {
           return false;
@@ -263,7 +327,7 @@ export const TrafficAnalyticsPage: React.FC = () => {
       }
       return true;
     });
-  }, [streamPackets, packetStatus?.recent_packets, rowProtoFilter, rowIpFilter, rowPortFilter, rowKeywordFilter]);
+  }, [streamPackets, packetStatus?.recent_packets, rowProtoFilter, rowDirectionFilter, rowIpFilter, rowPortFilter, rowDnsFilter, rowKeywordFilter]);
 
   useEffect(() => {
     fetchInterfaces();
@@ -595,6 +659,29 @@ export const TrafficAnalyticsPage: React.FC = () => {
             </button>
 
             <button
+              onClick={() => setStreamPaused((p) => !p)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                streamPaused
+                  ? 'bg-amber-950/40 border-amber-600/60 text-amber-300'
+                  : 'bg-cyber-surface border-cyber-border hover:border-cyber-cyan text-cyber-text'
+              }`}
+              title={streamPaused ? 'Resume live view updates' : 'Pause live view updates while inspecting'}
+            >
+              {streamPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+              <span>{streamPaused ? 'Resume View' : 'Pause View'}</span>
+            </button>
+
+            <button
+              onClick={handleClearPackets}
+              disabled={captureLoading}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyber-surface border border-cyber-border hover:border-rose-500/60 text-xs font-medium text-cyber-subtext hover:text-rose-300 transition-colors disabled:opacity-40"
+              title="Clear packet buffer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear</span>
+            </button>
+
+            <button
               onClick={() => fetchPacketStatus()}
               className="p-1.5 rounded-lg bg-cyber-surface border border-cyber-border hover:text-cyber-cyan text-cyber-subtext text-xs"
               title="Refresh capture state"
@@ -603,6 +690,12 @@ export const TrafficAnalyticsPage: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {packetNotice && (
+          <div className="p-2.5 rounded-lg bg-cyan-950/30 border border-cyan-800/40 text-xs text-cyan-300 font-mono">
+            {packetNotice}
+          </div>
+        )}
 
         {/* Driver Capability / System Notice */}
         {packetStatus?.note && (
@@ -748,6 +841,18 @@ export const TrafficAnalyticsPage: React.FC = () => {
                 <option value="ICMP">ICMP</option>
                 <option value="ARP">ARP</option>
               </select>
+              <select
+                value={rowDirectionFilter}
+                onChange={(e) => setRowDirectionFilter(e.target.value)}
+                aria-label="Filter table by direction"
+                className="bg-cyber-surface border border-cyber-border rounded px-2 py-1 text-xs text-cyber-text focus:outline-none focus:border-cyber-cyan"
+              >
+                <option value="ALL">All Dirs</option>
+                <option value="outbound">Outbound</option>
+                <option value="inbound">Inbound</option>
+                <option value="local">Local LAN</option>
+                <option value="external">External</option>
+              </select>
               <input
                 type="text"
                 value={rowIpFilter}
@@ -762,16 +867,39 @@ export const TrafficAnalyticsPage: React.FC = () => {
                 placeholder="Port"
                 className="bg-cyber-surface border border-cyber-border rounded px-2 py-1 text-xs text-cyber-text placeholder:text-slate-600 focus:outline-none focus:border-cyber-cyan w-20"
               />
+              <input
+                type="text"
+                value={rowDnsFilter}
+                onChange={(e) => setRowDnsFilter(e.target.value)}
+                placeholder="DNS query"
+                className="bg-cyber-surface border border-cyber-border rounded px-2 py-1 text-xs text-cyber-text placeholder:text-slate-600 focus:outline-none focus:border-cyber-cyan w-28"
+              />
               <div className="relative">
                 <Search className="w-3 h-3 text-cyber-subtext absolute left-2 top-2" />
                 <input
                   type="text"
                   value={rowKeywordFilter}
                   onChange={(e) => setRowKeywordFilter(e.target.value)}
-                  placeholder="Payload / SNI / Keyword"
-                  className="bg-cyber-surface border border-cyber-border rounded pl-6 pr-2 py-1 text-xs text-cyber-text placeholder:text-slate-600 focus:outline-none focus:border-cyber-cyan w-44"
+                  placeholder="Payload / SNI / Vendor"
+                  className="bg-cyber-surface border border-cyber-border rounded pl-6 pr-2 py-1 text-xs text-cyber-text placeholder:text-slate-600 focus:outline-none focus:border-cyber-cyan w-40"
                 />
               </div>
+              <button
+                onClick={() => handleExportFilteredPackets('csv')}
+                disabled={inspectorPackets.length === 0}
+                className="px-2 py-1 rounded bg-cyber-surface border border-cyber-border hover:border-cyber-cyan text-[11px] text-cyber-subtext hover:text-cyber-cyan disabled:opacity-40"
+                title="Export filtered packets as CSV"
+              >
+                CSV
+              </button>
+              <button
+                onClick={() => handleExportFilteredPackets('json')}
+                disabled={inspectorPackets.length === 0}
+                className="px-2 py-1 rounded bg-cyber-surface border border-cyber-border hover:border-cyber-cyan text-[11px] text-cyber-subtext hover:text-cyber-cyan disabled:opacity-40"
+                title="Export filtered packets as JSON"
+              >
+                JSON
+              </button>
             </div>
           </div>
 

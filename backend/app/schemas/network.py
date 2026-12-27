@@ -58,6 +58,7 @@ class DeviceDiscoverRequest(BaseModel):
 class DeviceSchema(BaseModel):
     id: Optional[int] = None
     ip: str
+    ipv6_address: Optional[str] = None
     mac: Optional[str] = None
     vendor: str = "Unknown"
     hostname: Optional[str] = None
@@ -90,6 +91,13 @@ class DeviceDiscoverResponse(BaseModel):
     status: str = "completed"
     devices: List[DeviceSchema]
 
+class DNSServerProbe(BaseModel):
+    ip: str
+    status: str = "online"  # 'online', 'degraded', 'offline'
+    latency_ms: Optional[float] = None
+    error: Optional[str] = None
+
+
 class TopologyNodeData(BaseModel):
     label: str
     subLabel: Optional[str] = None
@@ -97,12 +105,30 @@ class TopologyNodeData(BaseModel):
     ipv6: Optional[str] = None
     mac: Optional[str] = None
     vendor: Optional[str] = None
+    hostname: Optional[str] = None
     custom_name: Optional[str] = None
+    notes: Optional[str] = None
     is_trusted: bool = False
     device_id: Optional[int] = None
     category: Optional[str] = None
     status: str = "online"
     nodeType: str # 'internet', 'gateway', 'host', 'device', 'dns'
+    health_status: Optional[str] = None  # 'healthy', 'degraded', 'offline'
+    latency_ms: Optional[float] = None
+    tcp_latency_ms: Optional[float] = None
+    packet_loss_pct: Optional[float] = None
+    public_ip: Optional[str] = None
+    dns_servers: List[str] = Field(default_factory=list)
+    dns_probes: List[DNSServerProbe] = Field(default_factory=list)
+    connected_device_count: Optional[int] = None
+    online_device_count: Optional[int] = None
+    stale_device_count: Optional[int] = None
+    offline_device_count: Optional[int] = None
+    missed_scans: int = 0
+    evidence_type: Optional[str] = None
+    first_seen: Optional[str] = None
+    last_seen: Optional[str] = None
+
 
 class TopologyNode(BaseModel):
     id: str
@@ -110,12 +136,17 @@ class TopologyNode(BaseModel):
     data: TopologyNodeData
     position: Dict[str, float]
 
+
 class TopologyEdge(BaseModel):
     id: str
     source: str
     target: str
+    label: Optional[str] = None
     animated: bool = False
     style: Optional[Dict[str, Any]] = None
+    labelStyle: Optional[Dict[str, Any]] = None
+    labelBgStyle: Optional[Dict[str, Any]] = None
+
 
 class TopologyResponse(BaseModel):
     nodes: List[TopologyNode]
@@ -123,6 +154,18 @@ class TopologyResponse(BaseModel):
     online_device_count: int = 0
     stale_device_count: int = 0
     offline_device_count: int = 0
+    connected_devices_to_router: int = 0
+    gateway_ip: Optional[str] = None
+    gateway_status: str = "offline"
+    gateway_latency_ms: Optional[float] = None
+    dns_servers: List[str] = Field(default_factory=list)
+    dns_probes: List[DNSServerProbe] = Field(default_factory=list)
+    internet_connected: bool = False
+    internet_latency_ms: Optional[float] = None
+    internet_tcp_latency_ms: Optional[float] = None
+    internet_packet_loss_pct: float = 100.0
+    public_ip: Optional[str] = None
+    updated_at: Optional[str] = None
 
 class PingRequest(BaseModel):
     target: str = Field(..., min_length=1, max_length=255)
@@ -277,6 +320,12 @@ class PacketHeaderRecord(BaseModel):
     tls_sni: Optional[str] = None
     http_info: Optional[str] = None
     dns_qname: Optional[str] = None
+    dns_answers: List[str] = Field(default_factory=list)
+    direction: Optional[str] = None  # 'outbound', 'inbound', 'local', 'external'
+    src_hostname: Optional[str] = None
+    dst_hostname: Optional[str] = None
+    src_vendor: Optional[str] = None
+    dst_vendor: Optional[str] = None
     payload_ascii: Optional[str] = None
     payload_hex: Optional[str] = None
     summary: str

@@ -62,6 +62,12 @@ if (-not $BackendReady) {
 }
 
 # 5. Start Frontend Process
+if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
+    Write-Host "[+] Installing frontend dependencies (npm install)..." -ForegroundColor Yellow
+    Push-Location $FrontendDir
+    & npm.cmd install
+    Pop-Location
+}
 Write-Host "[+] Launching Vite Frontend on http://localhost:5173..." -ForegroundColor Green
 $FrontendProcess = Start-Process -FilePath "npm.cmd" -ArgumentList "run", "dev" -WorkingDirectory $FrontendDir -PassThru -NoNewWindow
 
@@ -82,10 +88,10 @@ try {
 } finally {
     Write-Host "`nStopping NetScope background services..." -ForegroundColor Yellow
     if ($BackendProcess -and -not $BackendProcess.HasExited) {
-        Stop-Process -Id $BackendProcess.Id -Force -ErrorAction SilentlyContinue
+        & taskkill /T /F /PID $BackendProcess.Id *> $null
     }
     if ($FrontendProcess -and -not $FrontendProcess.HasExited) {
-        Stop-Process -Id $FrontendProcess.Id -Force -ErrorAction SilentlyContinue
+        & taskkill /T /F /PID $FrontendProcess.Id *> $null
     }
     Write-Host "NetScope shutdown complete." -ForegroundColor Green
 }

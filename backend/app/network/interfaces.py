@@ -10,13 +10,11 @@ def get_active_interface_ip() -> Optional[str]:
     Uses a non-transmitting UDP connect that does not require admin privileges.
     """
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.5)
-        # Connect to public DNS address without sending packets
-        s.connect(("8.8.8.8", 80))
-        active_ip = s.getsockname()[0]
-        s.close()
-        return active_ip
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.5)
+            # Connect to public DNS address without sending packets
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
     except Exception:
         # Fallback to localhost if network disconnected
         return "127.0.0.1"

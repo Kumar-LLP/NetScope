@@ -172,10 +172,15 @@ async def scan_single_port(
             timeout=timeout_sec
         )
         rtt_ms = round((time.perf_counter() - start) * 1000, 2)
-        banner = await grab_banner(reader, writer, port)
-
-        writer.close()
-        await writer.wait_closed()
+        banner = None
+        try:
+            banner = await grab_banner(reader, writer, port)
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
 
         return PortResult(
             port=port,

@@ -28,6 +28,16 @@ import {
 
 const API_BASE = (import.meta as any).env?.VITE_API_URL || '/api';
 
+async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    if (body && typeof body.detail === 'string') return body.detail;
+  } catch {
+    // ignore non-JSON error bodies
+  }
+  return fallback;
+}
+
 export const api = {
   async getHealth(): Promise<HealthInfo> {
     const res = await fetch(`${API_BASE}/health`);
@@ -65,7 +75,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cidr, timeout_seconds: timeoutSeconds })
     });
-    if (!res.ok) throw new Error('Failed to execute device discovery sweep');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to execute device discovery sweep'));
     return res.json();
   },
 
@@ -464,7 +474,15 @@ export const api = {
     const res = await fetch(`${API_BASE}/packets/stop`, {
       method: 'POST'
     });
-    if (!res.ok) throw new Error('Failed to stop packet capture');
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to stop packet capture'));
+    return res.json();
+  },
+
+  async clearPacketBuffer(): Promise<PacketCaptureStatus> {
+    const res = await fetch(`${API_BASE}/packets/clear`, {
+      method: 'POST'
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to clear packet buffer'));
     return res.json();
   },
 
