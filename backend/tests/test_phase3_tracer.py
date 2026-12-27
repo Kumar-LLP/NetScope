@@ -227,7 +227,7 @@ def test_topology_explicit_router_dns_internet_chain():
     assert ("node-dns", "node-internet") in edge_pairs
     assert ("node-gateway", "node-internet") not in edge_pairs
 
-    assert topo.connected_devices_to_router == 3  # 2 LAN devices + This Computer
+    assert topo.connected_devices_to_router == 2  # 1 online LAN device + This Computer (offline TV excluded)
     assert topo.online_device_count == 3  # gateway + host + 1 online LAN device
     assert topo.offline_device_count == 1
     assert len(topo.dns_probes) == 2
@@ -239,6 +239,45 @@ def test_topology_explicit_router_dns_internet_chain():
     assert dns_node.data.latency_ms == 14.2
     assert dns_node.data.health_status == "healthy"
     assert dns_node.data.dns_servers == ["1.1.1.1", "8.8.8.8"]
+
+
+def test_topology_excludes_other_subnets_and_stale_from_connected_count():
+    import ipaddress
+    from app.network.topology import generate_topology
+    from app.schemas.network import DeviceSchema
+
+    devices = [
+        # Real devices on active 192.168.2.0/24 subnet
+        DeviceSchema(ip="192.168.2.2", mac="9A:FA:0D:68:93:F2", vendor="Phone", status="online"),
+        DeviceSchema(ip="192.168.2.6", mac="02:C3:FE:88:CC:91", vendor="Tablet", status="stale"),
+        DeviceSchema(ip="192.168.2.9", mac="00:1A:2B:01:02:03", vendor="Old Device", status="offline"),
+        # Stale/mock entries from a different subnet (192.168.1.x) MUST be excluded
+        DeviceSchema(ip="192.168.1.200", mac="AA:BB:CC:11:22:33", vendor="TestVendor Inc", custom_name="Executive Workstation", status="online"),
+        DeviceSchema(ip="192.168.1.254", mac="CC:ED:21:CE:1D:90", vendor="TP-Link Corporation", is_gateway=True, status="online"),
+        DeviceSchema(ip="192.168.1.66", mac=None, vendor="Local Host Adapter", is_local_host=True, status="online"),
+    ]
+    with patch("app.network.topology.get_active_interface_ip", return_value="192.168.2.8"), \
+         patch("app.network.topology.get_default_gateway", return_value="192.168.2.1"), \
+         patch("app.network.topology.get_gateway_mac", return_value="14:20:04:3C:1C:F2"), \
+         patch("app.network.topology.get_active_subnet", return_value=ipaddress.IPv4Network("192.168.2.0/24")), \
+         patch("app.network.topology.get_dns_servers", return_value=["192.168.2.1"]), \
+         patch("app.network.topology.check_internet_connectivity", return_value=(True, 12.0, 0.0)), \
+         patch("app.network.topology.measure_tcp_connect_latency", return_value=14.0), \
+         patch("app.network.topology.check_gateway_connectivity", return_value=(True, 2.0, 0.0)), \
+         patch(
+             "app.network.topology.probe_dns_server",
+             return_value={"ip": "192.168.2.1", "status": "online", "latency_ms": 8.0, "error": None},
+         ):
+        topo = generate_topology(devices)
+
+    dev_nodes = [n for n in topo.nodes if n.data.nodeType == "device"]
+    dev_ips = {n.data.ip for n in dev_nodes}
+    assert dev_ips == {"192.168.2.2", "192.168.2.6", "192.168.2.9"}
+    # Connected to Router = ONLY online devices on 192.168.2.0/24 (192.168.2.2 + This Computer)
+    assert topo.connected_devices_to_router == 2
+    assert topo.online_device_count == 3  # gateway + host + 192.168.2.2
+    assert topo.stale_device_count == 1
+    assert topo.offline_device_count == 1
 
 
 def test_topology_degraded_and_offline_upstream_states():

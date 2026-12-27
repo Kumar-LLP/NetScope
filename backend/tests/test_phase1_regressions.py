@@ -254,6 +254,24 @@ def test_ping_host_fast_per_os_flags_and_retry():
     cmd_linux = mock_run.call_args[0][0]
     assert cmd_linux[cmd_linux.index("-W") + 1] == "1"  # seconds on Linux!
 
+    # Windows returncode=0 with "Destination host unreachable" must NOT count as alive
+    unreachable_res = MagicMock(
+        returncode=0,
+        stdout="Pinging 192.168.2.45 with 32 bytes of data:\nReply from 192.168.2.8: Destination host unreachable.\n",
+    )
+    with patch("app.network.discovery.platform.system", return_value="Windows"), \
+         patch("app.network.discovery.subprocess.run", return_value=unreachable_res):
+        assert ping_host_fast("192.168.2.45", timeout_ms=1000, retries=0) is None
+
+    # Genuine Windows echo reply succeeds
+    real_reply = MagicMock(
+        returncode=0,
+        stdout="Pinging 192.168.2.2 with 32 bytes of data:\nReply from 192.168.2.2: bytes=32 time=2ms TTL=64\n",
+    )
+    with patch("app.network.discovery.platform.system", return_value="Windows"), \
+         patch("app.network.discovery.subprocess.run", return_value=real_reply):
+        assert ping_host_fast("192.168.2.2", timeout_ms=1000, retries=0) is not None
+
 
 # ---------------------------------------------------------------------------
 # 5. Gateway baseline validates MAC format BEFORE checking gateway availability

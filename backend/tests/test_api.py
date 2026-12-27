@@ -1,53 +1,17 @@
 import pytest
-import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 import sys
 import os
 from pathlib import Path
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-# Isolate tests to a fresh temporary database migrated via Alembic to protect production data
-import tempfile
-_TEST_TMP_DIR = Path(tempfile.mkdtemp(prefix="netscope_pytest_"))
-TEST_DB_PATH = _TEST_TMP_DIR / "test_isolated_netscope.db"
-TEST_DB_URL = f"sqlite+aiosqlite:///{TEST_DB_PATH.as_posix()}"
-TEST_SYNC_DB_URL = f"sqlite:///{TEST_DB_PATH.as_posix()}"
-
-test_engine = create_async_engine(TEST_DB_URL, echo=False, connect_args={"check_same_thread": False})
-TestSessionLocal = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)
-
-import app.core.database as db_module
-from app.core.database import Base, get_db
+# Database isolation (DATABASE_URL, SYNC_DATABASE_URL, and Alembic upgrade) is
+# enforced globally by tests/conftest.py before any `app.*` module is imported.
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.database import AsyncSessionLocal as TestSessionLocal
 from app.main import app
-
-# Patch database session provider and dependency override
-db_module.AsyncSessionLocal = TestSessionLocal
-
-async def override_get_db():
-    async with TestSessionLocal() as session:
-        try:
-            yield session
-        finally:
-            await session.close()
-
-app.dependency_overrides[get_db] = override_get_db
-
-_alembic_upgraded = False
-
-@pytest_asyncio.fixture(autouse=True)
-async def setup_test_database():
-    global _alembic_upgraded
-    if not _alembic_upgraded:
-        from alembic import command
-        from alembic.config import Config
-        cfg = Config(str(BASE_DIR / "alembic.ini"))
-        cfg.set_main_option("sqlalchemy.url", TEST_SYNC_DB_URL)
-        command.upgrade(cfg, "head")
-        _alembic_upgraded = True
-    yield
 
 @pytest.mark.asyncio
 async def test_health_endpoint():

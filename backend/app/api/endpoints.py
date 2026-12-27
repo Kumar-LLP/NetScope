@@ -75,7 +75,12 @@ from app.models.entities import (
     IntelligenceEventModel,
     AlertNotificationModel
 )
-from app.network.interfaces import get_network_interfaces, get_active_interface_ip, calculate_cidr
+from app.network.interfaces import (
+    get_network_interfaces,
+    get_active_interface_ip,
+    get_active_subnet,
+    calculate_cidr,
+)
 from app.network.gateway import (
     get_default_gateway,
     get_gateway_mac,
@@ -202,29 +207,35 @@ async def get_overview(db: AsyncSession = Depends(get_db)):
         down_kbps = round(traffic_monitor.latest_telemetry.bandwidth.download_bytes_per_sec / 1024.0, 1)
         up_kbps = round(traffic_monitor.latest_telemetry.bandwidth.upload_bytes_per_sec / 1024.0, 1)
 
-    # Deduplicate physical devices by normalized MAC and count online vs stale vs offline accurately
-    source_devices = list(_cached_devices)
-    if not source_devices:
-        try:
-            dev_res = await db.execute(select(NetworkDeviceModel))
-            source_devices = [
-                DeviceSchema(
-                    id=d.id,
-                    ip=d.ip_address,
-                    mac=d.mac_address,
-                    vendor=d.vendor or "Unknown",
-                    status=d.status or "offline",
-                    is_gateway=bool(d.is_gateway),
-                    is_local_host=bool(d.is_local_host),
-                )
-                for d in dev_res.scalars().all()
-            ]
-        except Exception:
-            source_devices = []
+    # Always query DB fresh and scope counts strictly to the active gateway subnet
+    try:
+        dev_res = await db.execute(select(NetworkDeviceModel))
+        source_devices = [
+            DeviceSchema(
+                id=d.id,
+                ip=d.ip_address,
+                ipv6_address=d.ipv6_address,
+                mac=d.mac_address,
+                vendor=d.vendor or "Unknown",
+                status=d.status or "offline",
+                is_gateway=bool(d.is_gateway),
+                is_local_host=bool(d.is_local_host),
+            )
+            for d in dev_res.scalars().all()
+        ]
+    except Exception:
+        source_devices = list(_cached_devices)
 
+    active_subnet = await asyncio.to_thread(get_active_subnet, active_ip, gw)
     status_rank = {"online": 3, "stale": 2, "offline": 1}
     by_phys: Dict[str, str] = {}
     for d in source_devices:
+        if ":" not in d.ip and active_subnet is not None:
+            try:
+                if ipaddress.IPv4Address(d.ip) not in active_subnet:
+                    continue
+            except ValueError:
+                continue
         mac_hex = re.sub(r"[^0-9A-Fa-f]", "", d.mac).upper() if d.mac else ""
         key = f"mac:{mac_hex}" if len(mac_hex) == 12 else f"ip:{d.ip}"
         st = (d.status or "offline").lower()
@@ -602,34 +613,31 @@ async def list_devices_paginated(
 
 @router.get("/topology", response_model=TopologyResponse)
 async def get_network_topology(db: AsyncSession = Depends(get_db)):
-    """Generates an interactive React Flow network topology graph (Read-Only)."""
-    global _cached_devices
-    devices = _cached_devices
-    if not devices:
-        res = await db.execute(select(NetworkDeviceModel))
-        db_devs = res.scalars().all()
-        devices = [
-            DeviceSchema(
-                id=d.id,
-                ip=d.ip_address,
-                ipv6_address=d.ipv6_address,
-                mac=d.mac_address,
-                vendor=d.vendor or "Unknown",
-                hostname=d.hostname,
-                custom_name=d.custom_name,
-                notes=d.notes,
-                category=d.category or "workstation",
-                is_trusted=bool(d.is_trusted),
-                is_gateway=bool(d.is_gateway),
-                is_local_host=bool(d.is_local_host),
-                status=d.status or "offline",
-                missed_scans=int(d.missed_scans or 0),
-                evidence_type=d.last_evidence_type,
-                first_seen=d.first_seen,
-                last_seen=d.last_seen
-            )
-            for d in db_devs
-        ]
+    """Generates an interactive React Flow network topology graph (Read-Only, always fresh from DB)."""
+    res = await db.execute(select(NetworkDeviceModel))
+    db_devs = res.scalars().all()
+    devices = [
+        DeviceSchema(
+            id=d.id,
+            ip=d.ip_address,
+            ipv6_address=d.ipv6_address,
+            mac=d.mac_address,
+            vendor=d.vendor or "Unknown",
+            hostname=d.hostname,
+            custom_name=d.custom_name,
+            notes=d.notes,
+            category=d.category or "workstation",
+            is_trusted=bool(d.is_trusted),
+            is_gateway=bool(d.is_gateway),
+            is_local_host=bool(d.is_local_host),
+            status=d.status or "offline",
+            missed_scans=int(d.missed_scans or 0),
+            evidence_type=d.last_evidence_type,
+            first_seen=d.first_seen,
+            last_seen=d.last_seen
+        )
+        for d in db_devs
+    ]
 
     topo = await asyncio.to_thread(generate_topology, devices)
     if topo.nodes and not topo.public_ip:

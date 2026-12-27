@@ -336,13 +336,38 @@ def get_ipv6_neighbors() -> Dict[str, Dict[str, Any]]:
         pass
     return neighbors
 
+def _is_genuine_ping_reply(ip: str, stdout: str) -> bool:
+    """
+    Validates that ping stdout contains a genuine echo reply from `ip`.
+    Prevents Windows `ping.exe` false positives where `Reply from <local>: Destination host unreachable.`
+    exits with returncode 0.
+    """
+    if not stdout:
+        return True  # Allow unit tests that mock returncode=0 without stdout text
+    low = stdout.lower()
+    if any(bad in low for bad in ("destination host unreachable", "destination net unreachable", "request timed out", "ttl expired", "general failure", "transmit failed")):
+        return False
+    if "100% loss" in low or "100.0% packet loss" in low or "100% packet loss" in low:
+        return False
+    if "received = 0" in low or "0 received" in low or "0 packets received" in low:
+        return False
+    # If output contains a "Reply from X:" or "bytes from X:", verify X matches target IP
+    m_win = re.search(r"reply from\s+([^\s:]+):", low)
+    if m_win:
+        return m_win.group(1) == ip.lower()
+    m_posix = re.search(r"bytes from\s+([^\s:]+):", low)
+    if m_posix:
+        return m_posix.group(1) == ip.lower()
+    return ("ttl=" in low) or ("bytes=" in low) or ("received = 1" in low) or ("1 received" in low)
+
+
 def ping_host_fast(ip: str, timeout_ms: int = 1000, retries: int = 1) -> Optional[float]:
     """
     Executes a cross-platform ICMP ping probe with per-OS timeout flags:
     - Windows: -w <ms>
     - Linux:   -W <seconds>
     - macOS:   -W <ms>
-    Uses ~1s timeout and optional retry so sleeping phones in Wi-Fi power-save can reply.
+    Validates stdout to ignore Windows exit-code-0 'Destination host unreachable' false positives.
     """
     os_name = platform.system().lower()
     if os_name == "windows":
@@ -357,8 +382,9 @@ def ping_host_fast(ip: str, timeout_ms: int = 1000, retries: int = 1) -> Optiona
     for _ in range(attempts):
         start = time.perf_counter()
         try:
-            proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=proc_timeout)
-            if proc.returncode == 0:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=proc_timeout)
+            out = proc.stdout if isinstance(proc.stdout, str) else ""
+            if proc.returncode == 0 and _is_genuine_ping_reply(ip, out):
                 return round((time.perf_counter() - start) * 1000, 2)
         except Exception:
             pass

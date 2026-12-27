@@ -32,6 +32,36 @@ def calculate_cidr(ip: str, netmask: Optional[str]) -> Tuple[str, str]:
     except Exception:
         return f"{ip}/24", "255.255.255.0"
 
+
+def get_active_subnet(
+    active_ip: Optional[str] = None,
+    gateway_ip: Optional[str] = None,
+) -> Optional[ipaddress.IPv4Network]:
+    """
+    Returns the IPv4Network for the active outbound/gateway interface.
+    Falls back to a /24 derived from `gateway_ip` or `active_ip` when interface
+    netmask metadata is unavailable. Returns None if no non-loopback IPv4 is known.
+    """
+    resolved_ip = active_ip or get_active_interface_ip()
+    if resolved_ip and not resolved_ip.startswith("127."):
+        try:
+            for iface in get_network_interfaces():
+                if iface.is_up and iface.ip_address == resolved_ip and iface.netmask:
+                    return ipaddress.IPv4Network(f"{iface.ip_address}/{iface.netmask}", strict=False)
+        except Exception:
+            pass
+    if gateway_ip and not gateway_ip.startswith("127."):
+        try:
+            return ipaddress.IPv4Network(f"{gateway_ip}/24", strict=False)
+        except Exception:
+            pass
+    if resolved_ip and not resolved_ip.startswith("127."):
+        try:
+            return ipaddress.IPv4Network(f"{resolved_ip}/24", strict=False)
+        except Exception:
+            pass
+    return None
+
 def get_network_interfaces() -> List[InterfaceSchema]:
     """
     Enumerates all system network interfaces, resolving IPv4, IPv6, Netmask, Broadcast,

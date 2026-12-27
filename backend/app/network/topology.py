@@ -1,3 +1,4 @@
+import ipaddress
 import math
 import re
 from datetime import datetime, timezone
@@ -10,7 +11,7 @@ from app.schemas.network import (
     DNSServerProbe,
     DeviceSchema,
 )
-from app.network.interfaces import get_active_interface_ip
+from app.network.interfaces import get_active_interface_ip, get_active_subnet
 from app.network.gateway import (
     get_default_gateway,
     get_gateway_mac,
@@ -87,6 +88,7 @@ def generate_topology(devices: List[DeviceSchema]) -> TopologyResponse:
     active_ip = get_active_interface_ip()
     gateway_ip = get_default_gateway()
     gateway_mac = get_gateway_mac(gateway_ip) if gateway_ip else None
+    active_subnet = get_active_subnet(active_ip, gateway_ip)
     dns_servers = get_dns_servers()
 
     has_internet, inet_latency, inet_loss = check_internet_connectivity()
@@ -120,36 +122,46 @@ def generate_topology(devices: List[DeviceSchema]) -> TopologyResponse:
     inet_status = "online" if inet_health == "healthy" else ("degraded" if inet_health == "degraded" else "offline")
 
     # ------------------------------------------------------------------
-    # Deduplicate LAN devices (excluding gateway & local host) by MAC
+    # Filter & deduplicate LAN devices strictly to the active gateway subnet
+    # (excluding gateway, local host, and stale/mock rows from other subnets)
     # ------------------------------------------------------------------
     status_rank = {"online": 3, "stale": 2, "offline": 1}
     deduped: Dict[str, DeviceSchema] = {}
     ipv6_by_key: Dict[str, str] = {}
+    deferred_v6: List[DeviceSchema] = []
     local_host_dev: Optional[DeviceSchema] = None
     gateway_dev: Optional[DeviceSchema] = None
 
     for dev in devices:
-        if dev.ip == gateway_ip or dev.is_gateway:
+        is_v6 = ":" in dev.ip
+        # Scope IPv4 records strictly to the active gateway's subnet
+        in_active_subnet = True
+        if not is_v6 and active_subnet is not None:
+            try:
+                in_active_subnet = ipaddress.IPv4Address(dev.ip) in active_subnet
+            except ValueError:
+                in_active_subnet = False
+
+        if dev.ip == gateway_ip or (dev.is_gateway and in_active_subnet):
             if gateway_dev is None or (dev.id and not gateway_dev.id):
                 gateway_dev = dev
             continue
-        if dev.ip == active_ip or dev.is_local_host:
+        if dev.ip == active_ip or (dev.is_local_host and in_active_subnet):
             if local_host_dev is None or (dev.id and not local_host_dev.id):
                 local_host_dev = dev
             continue
 
+        if is_v6:
+            deferred_v6.append(dev)
+            continue
+        if not in_active_subnet:
+            continue
+
         mac_norm = re.sub(r"[^0-9A-Fa-f]", "", dev.mac).upper() if dev.mac else ""
         key = f"mac:{mac_norm}" if len(mac_norm) == 12 else f"ip:{dev.ip}"
-        is_v6 = ":" in dev.ip
 
         if key in deduped:
             existing = deduped[key]
-            existing_is_v6 = ":" in existing.ip
-            if existing_is_v6 and not is_v6:
-                ipv6_by_key[key] = existing.ip
-                existing.ip = dev.ip
-            elif is_v6 and not existing_is_v6:
-                ipv6_by_key[key] = dev.ip
             if status_rank.get((dev.status or "").lower(), 0) > status_rank.get((existing.status or "").lower(), 0):
                 existing.status = dev.status
             if not existing.custom_name and dev.custom_name:
@@ -171,28 +183,38 @@ def generate_topology(devices: List[DeviceSchema]) -> TopologyResponse:
         else:
             copy_dev = dev.model_copy(deep=True)
             deduped[key] = copy_dev
-            if is_v6:
-                ipv6_by_key[key] = dev.ip
-            elif dev.ipv6_address:
+            if dev.ipv6_address:
                 ipv6_by_key[key] = dev.ipv6_address
+
+    # Merge dual-stack IPv6 neighbors only when they match a device on the active subnet
+    # (or have a link-local address when no subnet is active)
+    for dev in deferred_v6:
+        mac_norm = re.sub(r"[^0-9A-Fa-f]", "", dev.mac).upper() if dev.mac else ""
+        key = f"mac:{mac_norm}" if len(mac_norm) == 12 else f"ip:{dev.ip}"
+        if key in deduped:
+            ipv6_by_key[key] = dev.ip
+            if status_rank.get((dev.status or "").lower(), 0) > status_rank.get((deduped[key].status or "").lower(), 0):
+                deduped[key].status = dev.status
 
     filtered_devices = list(deduped.values())
     filtered_devices.sort(key=lambda d: (-status_rank.get((d.status or "").lower(), 0), d.ip))
 
-    # Count physical devices accurately (router + this computer + deduplicated LAN devices)
-    online_count = 1 + (1 if is_gw_online else 0)
+    # Count physical devices accurately (router + this computer + deduplicated active-subnet LAN devices)
+    online_lan_count = 0
     stale_count = 0
     offline_count = 0 if is_gw_online else 1
     for dev in filtered_devices:
         s = (dev.status or "offline").lower()
         if s == "online":
-            online_count += 1
+            online_lan_count += 1
         elif s == "stale":
             stale_count += 1
         else:
             offline_count += 1
 
-    connected_to_router = len(filtered_devices) + 1  # LAN devices + This Computer
+    online_count = 1 + (1 if is_gw_online else 0) + online_lan_count
+    # Only currently active (online) devices on the active gateway subnet count as "Connected to Router"
+    connected_to_router = online_lan_count + 1  # online LAN devices + This Computer
 
     # Coordinates for explicit hierarchical upstream chain:
     # Internet (top) -> DNS Server(s) -> Gateway Router (center) -> Devices (lower arcs)
