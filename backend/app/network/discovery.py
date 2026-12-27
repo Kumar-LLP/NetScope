@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import platform
 import re
@@ -390,32 +391,57 @@ def ping_host_fast(ip: str, timeout_ms: int = 1000, retries: int = 1) -> Optiona
             pass
     return None
 
-async def async_probe_host(ip: str, cancel_event: asyncio.Event) -> Optional[float]:
-    """
-    Tries async TCP connect to common service ports (takes ~1-5ms if alive or rejected),
-    falling back to threaded ping (~1s timeout, 1 retry) for hosts that drop TCP probes (e.g. phones).
-    """
+async def _tcp_connect_probe(ip: str, port: int, timeout: float = 0.15) -> Optional[float]:
     start = time.perf_counter()
-    for port in (80, 443, 135):
-        if cancel_event.is_set():
-            return None
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(ip, port),
+            timeout=timeout,
+        )
+        writer.close()
         try:
-            _, writer = await asyncio.wait_for(
-                asyncio.open_connection(ip, port),
-                timeout=0.15
-            )
-            writer.close()
             await writer.wait_closed()
-            return round((time.perf_counter() - start) * 1000, 2)
-        except ConnectionRefusedError:
-            return round((time.perf_counter() - start) * 1000, 2)
         except Exception:
-            continue
+            pass
+        return round((time.perf_counter() - start) * 1000, 2)
+    except ConnectionRefusedError:
+        return round((time.perf_counter() - start) * 1000, 2)
+    except Exception:
+        return None
+
+
+async def async_probe_host(
+    ip: str,
+    cancel_event: asyncio.Event,
+    executor: Optional[ThreadPoolExecutor] = None,
+    ping_timeout_ms: int = 400,
+    ping_retries: int = 0,
+) -> Optional[float]:
+    """
+    Actively probes a host using concurrent TCP connect attempts (80, 443, 135)
+    followed by a fast ICMP echo probe fallback for hosts that drop TCP probes (e.g. phones).
+    Uses the provided bounded ThreadPoolExecutor so a full /24 finishes in seconds on Windows.
+    """
+    if cancel_event.is_set():
+        return None
+
+    tcp_results = await asyncio.gather(
+        _tcp_connect_probe(ip, 80, 0.15),
+        _tcp_connect_probe(ip, 443, 0.15),
+        _tcp_connect_probe(ip, 135, 0.15),
+        return_exceptions=True,
+    )
+    valid_rtts = [r for r in tcp_results if isinstance(r, (int, float))]
+    if valid_rtts:
+        return min(valid_rtts)
 
     if cancel_event.is_set():
         return None
 
-    return await asyncio.to_thread(ping_host_fast, ip, 1000, 1)
+    if executor is not None:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(executor, ping_host_fast, ip, ping_timeout_ms, ping_retries)
+    return await asyncio.to_thread(ping_host_fast, ip, ping_timeout_ms, ping_retries)
 
 async def resolve_hostname_safe(ip: str) -> Optional[str]:
     """
@@ -430,7 +456,8 @@ async def resolve_hostname_safe(ip: str) -> Optional[str]:
 
 async def discover_devices(
     target_cidr: Optional[str] = None,
-    timeout_seconds: int = 15
+    timeout_seconds: int = 20,
+    known_ips: Optional[set[str]] = None,
 ) -> DeviceDiscoverResponse:
     """
     Discovers active devices on the local subnet using safe, authorized, non-privileged probes.
@@ -488,17 +515,27 @@ async def discover_devices(
 
         # Restrict ARP lookup strictly to target network
         initial_arp = await asyncio.to_thread(get_arp_table_with_states, network)
-        # Bounded concurrency: 96 concurrent probes allow a full /24 (254 hosts) with 1s ping + retry
-        # to complete well inside the 20s default scan timeout while avoiding flooding.
-        semaphore = asyncio.Semaphore(96)
-
+        known_set = set(known_ips or set()) | set(initial_arp.keys())
+        # Dedicated thread pool prevents asyncio's small default executor from starving
+        # a /24 Windows ICMP sweep and causing false timeouts.
+        semaphore = asyncio.Semaphore(64)
         alive_ips: Dict[str, Optional[float]] = {}
+        probe_pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="netscope-probe")
 
         async def sem_probe(host_ip: str):
             if session.cancel_event.is_set():
                 return host_ip, None
             async with semaphore:
-                rtt = await async_probe_host(host_ip, session.cancel_event)
+                # Active retry for known/ARP-cached hosts (e.g. Wi-Fi power-save phones)
+                # Fast single probe for empty subnet addresses so /24 completes in seconds
+                is_known = host_ip in known_set
+                rtt = await async_probe_host(
+                    host_ip,
+                    session.cancel_event,
+                    executor=probe_pool,
+                    ping_timeout_ms=600 if is_known else 350,
+                    ping_retries=1 if is_known else 0,
+                )
                 session.scanned_hosts += 1
                 if rtt is not None:
                     alive_ips[host_ip] = rtt
@@ -528,6 +565,8 @@ async def discover_devices(
             for t in probe_tasks:
                 t.cancel()
             raise
+        finally:
+            probe_pool.shutdown(wait=False, cancel_futures=True)
     except asyncio.CancelledError:
         if session.status == "scanning":
             session.status = "stopped"

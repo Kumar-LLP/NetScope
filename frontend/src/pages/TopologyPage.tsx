@@ -79,13 +79,13 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({
     fetchTopologyAndPresence(false);
   }, [fetchTopologyAndPresence, reconnectCount]);
 
-  // Silent periodic refresh (every 15s) to keep upstream DNS/WAN latency live without resetting layout
+  // Silent periodic refresh (every 5s) so device counts & upstream status stay live without manual reload
   useEffect(() => {
     const id = setInterval(() => {
       if (!presence?.paused) {
         fetchTopologyAndPresence(true);
       }
-    }, 15000);
+    }, 5000);
     return () => clearInterval(id);
   }, [fetchTopologyAndPresence, presence?.paused]);
 
@@ -106,7 +106,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({
     return () => clearInterval(id);
   }, []);
 
-  // Live updates from WebSocket presence status frames
+  // Live updates from WebSocket presence status frames — refresh graph immediately after every scan
   useEffect(() => {
     if (!presenceWsStatus) return;
     setPresence((prev) =>
@@ -122,6 +122,9 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({
           }
         : prev
     );
+    api.getTopology()
+      .then((data) => setTopology(data))
+      .catch(() => {});
   }, [presenceWsStatus]);
 
   // Live device_joined / device_left / device_updated frames
@@ -439,7 +442,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({
             This map shows only what this computer can detect on your active subnet. Guest networks, AP client
             isolation, sleeping phones in Wi-Fi power-save mode, and VPNs can hide devices. Your router&apos;s own
             admin page is the authoritative reference. A device is marked offline only after{' '}
-            {presence?.offline_threshold ?? 3} consecutive completed scans without evidence; partial or stopped scans
+            {presence?.offline_threshold ?? 2} consecutive completed scans without evidence; partial or stopped scans
             never mark devices offline. Lines represent inferred local gateway relationships, not physical switch ports.
           </p>
         </div>

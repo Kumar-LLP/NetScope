@@ -171,24 +171,63 @@ async def reconcile_discovery_result(
                     )
                     emitted_events.append(ev)
             else:
-                # Stale ARP entry alone: never promote offline/stale to online without fresh evidence
+                # Stale ARP entry alone: never promote offline/stale to online without fresh evidence.
+                # If a previously ONLINE device stops replying to active probes, immediately mark it
+                # 'stale' (dropping it from Connected to Router) and count the miss toward 'offline'
+                # once missed_scans >= threshold so cached OS ARP entries cannot mask disconnects.
                 seen_device_ids_stale.add(existing.id)
                 if prev_status == "online":
-                    existing.status = "stale"
-                    emitted_events.append(
-                        PresenceEventSchema(
-                            event_type="device_updated",
-                            timestamp=now.isoformat(),
-                            device_id=existing.id,
-                            ip=existing.ip_address,
-                            mac=existing.mac_address,
-                            name=_display_name_for(existing),
-                            vendor=existing.vendor or "Unknown",
-                            status="stale",
-                            previous_status=prev_status,
-                            summary=f"{_display_name_for(existing)} has no fresh reply (stale)",
+                    existing.missed_scans = (existing.missed_scans or 0) + 1
+                    if result.status == "completed" and existing.missed_scans >= threshold:
+                        existing.status = "offline"
+                        emitted_events.append(
+                            PresenceEventSchema(
+                                event_type="device_left",
+                                timestamp=now.isoformat(),
+                                device_id=existing.id,
+                                ip=existing.ip_address,
+                                mac=existing.mac_address,
+                                name=_display_name_for(existing),
+                                vendor=existing.vendor or "Unknown",
+                                status="offline",
+                                previous_status=prev_status,
+                                summary=f"{_display_name_for(existing)} ({existing.ip_address}) went offline (no active reply)",
+                            )
                         )
-                    )
+                    else:
+                        existing.status = "stale"
+                        emitted_events.append(
+                            PresenceEventSchema(
+                                event_type="device_updated",
+                                timestamp=now.isoformat(),
+                                device_id=existing.id,
+                                ip=existing.ip_address,
+                                mac=existing.mac_address,
+                                name=_display_name_for(existing),
+                                vendor=existing.vendor or "Unknown",
+                                status="stale",
+                                previous_status=prev_status,
+                                summary=f"{_display_name_for(existing)} has no fresh reply (stale)",
+                            )
+                        )
+                elif prev_status == "stale" and result.status == "completed":
+                    existing.missed_scans = (existing.missed_scans or 0) + 1
+                    if existing.missed_scans >= threshold:
+                        existing.status = "offline"
+                        emitted_events.append(
+                            PresenceEventSchema(
+                                event_type="device_left",
+                                timestamp=now.isoformat(),
+                                device_id=existing.id,
+                                ip=existing.ip_address,
+                                mac=existing.mac_address,
+                                name=_display_name_for(existing),
+                                vendor=existing.vendor or "Unknown",
+                                status="offline",
+                                previous_status=prev_status,
+                                summary=f"{_display_name_for(existing)} ({existing.ip_address}) went offline after {existing.missed_scans} missed scans",
+                            )
+                        )
                 elif prev_status == "offline":
                     existing.status = "stale"
 
@@ -402,7 +441,24 @@ class PresenceMonitor:
                 return False
             self.scanning = True
             try:
-                result = await discover_devices(target_cidr=None, timeout_seconds=18)
+                # Load known online/stale IPs so discovery gives them an active retry
+                known_ips: set[str] = set()
+                try:
+                    async with AsyncSessionLocal() as session:
+                        res_known = await session.execute(
+                            select(NetworkDeviceModel.ip_address).where(
+                                NetworkDeviceModel.status.in_(["online", "stale"])
+                            )
+                        )
+                        known_ips = {ip for ip in res_known.scalars().all() if ip and ":" not in ip}
+                except Exception:
+                    pass
+
+                result = await discover_devices(
+                    target_cidr=None,
+                    timeout_seconds=20,
+                    known_ips=known_ips,
+                )
                 active_iface = traffic_monitor.selected_interface or traffic_monitor.get_auto_interface()
                 async with AsyncSessionLocal() as session:
                     await reconcile_discovery_result(
@@ -446,7 +502,7 @@ class PresenceMonitor:
             while self._running:
                 if not self.paused:
                     await self.run_single_cycle()
-                await asyncio.sleep(max(5.0, float(self.interval_seconds)))
+                await asyncio.sleep(max(3.0, float(self.interval_seconds)))
         except asyncio.CancelledError:
             pass
         finally:

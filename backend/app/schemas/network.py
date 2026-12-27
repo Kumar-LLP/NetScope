@@ -587,8 +587,8 @@ class PresenceStatusResponse(BaseModel):
     enabled: bool = True
     paused: bool = False
     scanning: bool = False
-    interval_seconds: float = 20.0
-    offline_threshold: int = 3
+    interval_seconds: float = 10.0
+    offline_threshold: int = 2
     last_scanned_at: Optional[str] = None
     last_scan_status: Optional[str] = None
     last_scan_duration_seconds: Optional[float] = None

@@ -167,13 +167,21 @@ const TopologyFlowInner: React.FC<TopologyFlowProps> = ({
       ? onlineCount
       : physicalNodes.filter((n) => String(n.data?.status).toLowerCase() === 'online').length;
   const displayedStale =
-    staleCount || physicalNodes.filter((n) => String(n.data?.status).toLowerCase() === 'stale').length;
+    typeof staleCount === 'number'
+      ? staleCount
+      : physicalNodes.filter((n) => String(n.data?.status).toLowerCase() === 'stale').length;
   const displayedOffline =
-    offlineCount || physicalNodes.filter((n) => String(n.data?.status).toLowerCase() === 'offline').length;
+    typeof offlineCount === 'number'
+      ? offlineCount
+      : physicalNodes.filter((n) => String(n.data?.status).toLowerCase() === 'offline').length;
   const displayedConnected =
     typeof connectedToRouterCount === 'number'
       ? connectedToRouterCount
-      : nodes.filter((n) => n.data?.nodeType === 'device' || n.data?.nodeType === 'host').length;
+      : nodes.filter(
+          (n) =>
+            (n.data?.nodeType === 'device' || n.data?.nodeType === 'host') &&
+            String(n.data?.status).toLowerCase() === 'online'
+        ).length;
 
   const dnsProbes: DNSServerProbe[] = Array.isArray(selectedNode?.data?.dns_probes)
     ? (selectedNode?.data?.dns_probes as DNSServerProbe[])
